@@ -20,6 +20,11 @@ from wythe_plugin_hub_topology.model import (
 
 MAX_MANIFEST_BYTES = 256 * 1024
 MAX_MANIFEST_HUBS = 200
+# Globs come from scanned (possibly untrusted) repositories and compile to regexes, so bound
+# their size and wildcard count to keep matching linear-ish on long paths.
+MAX_GLOB_CHARS = 256
+MAX_GLOB_WILDCARDS = 8
+MAX_GLOBS_TOTAL = 512
 _ROUTE_PREFIX_RE = re.compile(r"^/[A-Za-z0-9_\-./\[\]:$@()]*$")
 _NAME_RE = re.compile(r"^[A-Za-z][A-Za-z0-9_]{0,63}$")
 
@@ -93,7 +98,16 @@ def _clean_glob(raw: str, label: str, errors: list[str]) -> str | None:
     while norm.startswith("./"):
         norm = norm[2:]
     if norm.startswith("/") or ".." in norm.split("/") or "\x00" in norm:
-        errors.append(f"`{label}` path `{raw}` must be repo-relative without `..`.")
+        errors.append(f"`{label}` path `{raw[:80]}` must be repo-relative without `..`.")
+        return None
+    # `**/**/x` matches exactly what `**/x` matches; collapse runs before compiling.
+    norm = re.sub(r"(?:\*\*/)+", "**/", norm)
+    norm = re.sub(r"\*{3,}", "**", norm)
+    if len(norm) > MAX_GLOB_CHARS or norm.count("*") + norm.count("?") > MAX_GLOB_WILDCARDS:
+        errors.append(
+            f"`{label}` glob `{raw[:80]}` exceeds {MAX_GLOB_CHARS} characters or "
+            f"{MAX_GLOB_WILDCARDS} wildcards."
+        )
         return None
     return norm
 
@@ -188,11 +202,15 @@ def load_hub_manifest(repo_root: Path) -> HubManifest:
             continue
         seen.add(hub.key)
         manifest.hubs.append(hub)
+    total_globs = sum(len(h.path_globs) for h in manifest.hubs)
+    if total_globs > MAX_GLOBS_TOTAL:
+        errors.append(f"Manifest declares {total_globs} path globs; at most {MAX_GLOBS_TOTAL} are allowed.")
+        manifest.hubs = []
     manifest.shared_globs = [
         g
         for g in (_clean_glob(p, "shared", errors) for p in _str_list(data.get("shared"), "shared", errors))
         if g
-    ]
+    ][:MAX_GLOBS_TOTAL]
     manifest.include_conventions = bool(data.get("include_conventions", False))
     containers = data.get("peek_containers") or {}
     if isinstance(containers, dict):

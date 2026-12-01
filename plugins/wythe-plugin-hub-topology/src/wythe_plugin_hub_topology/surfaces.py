@@ -31,8 +31,27 @@ _EXTS = (".tsx", ".ts", ".jsx", ".js", ".mjs", ".mts")
 _LANG_BY_SUFFIX = {".tsx": "tsx", ".ts": "ts", ".mts": "ts", ".cts": "ts", ".jsx": "js", ".js": "js", ".mjs": "js"}
 _WORD_RE = re.compile(r"[A-Z][a-z0-9]*|[a-z0-9]+")
 _NAV_OBJECT_RE = re.compile(r"(?i)(router|history|navigat|\bnav\b)")
-_BARREL_NAMED_RE = r"""export\s*\{{[^}}]*\b{name}\b[^}}]*\}}\s*from\s*['"](?P<spec>[^'"]+)['"]"""
-_BARREL_STAR_RE = re.compile(r"""export\s*\*\s*from\s*['"](?P<spec>[^'"]+)['"]""")
+# Bounded clause + Python-side name check keeps barrel parsing linear on hostile files.
+_BARREL_NAMED_RE = re.compile(r"""export\s*\{(?P<clause>[^{}]{0,2000})\}\s*from\s*['"](?P<spec>[^'"]{1,512})['"]""")
+_BARREL_STAR_RE = re.compile(r"""export\s*\*\s*from\s*['"](?P<spec>[^'"]{1,512})['"]""")
+
+
+def _read_bounded(path: Path) -> str | None:
+    """Read a source file only if it is a regular file within `MAX_SOURCE_BYTES`."""
+    try:
+        if not path.is_file() or path.stat().st_size > MAX_SOURCE_BYTES:
+            return None
+        return path.read_text(encoding="utf-8", errors="replace")
+    except OSError:
+        return None
+
+
+def _clause_exports(clause: str, name: str) -> bool:
+    for item in clause.split(","):
+        parts = item.strip().split()
+        if parts and (parts[-1] == name or parts[0] == name):
+            return True
+    return False
 
 
 @dataclass(frozen=True)
@@ -125,11 +144,13 @@ class SurfaceClassifier:
         """Follow `export { name } from` / `export * from` index re-exports up to 3 hops."""
         if depth >= 3 or target.stem != "index" or name in ("*", "default"):
             return target
-        try:
-            text = target.read_text(encoding="utf-8", errors="replace")[:MAX_SOURCE_BYTES]
-        except OSError:
+        text = _read_bounded(target)
+        if text is None:
             return target
-        named = re.search(_BARREL_NAMED_RE.format(name=re.escape(name)), text)
+        named = next(
+            (m for m in _BARREL_NAMED_RE.finditer(text) if _clause_exports(m.group("clause"), name)),
+            None,
+        )
         specs = [named.group("spec")] if named else [m.group("spec") for m in _BARREL_STAR_RE.finditer(text)]
         for spec in specs[:12]:
             nxt = self._resolve_spec(spec, target)
@@ -139,9 +160,8 @@ class SurfaceClassifier:
 
     @staticmethod
     def _exports_name(path: Path, name: str) -> bool:
-        try:
-            text = path.read_text(encoding="utf-8", errors="replace")[:MAX_SOURCE_BYTES]
-        except OSError:
+        text = _read_bounded(path)
+        if text is None:
             return False
         return bool(re.search(rf"export\s+(?:default\s+)?(?:const|function|class|let)\s+{re.escape(name)}\b", text))
 

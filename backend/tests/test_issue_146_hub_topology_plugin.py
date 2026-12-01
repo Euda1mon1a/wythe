@@ -184,3 +184,26 @@ def test_route_conventions_groups_dynamic_and_pages_router() -> None:
     assert normalize_route("/api/v1/claims") is None
     assert normalize_route("//cdn.example.invalid/x") is None
     assert normalize_route("/claims/${id}?tab=1") == "/claims/[param]"
+
+
+def test_untrusted_manifest_globs_and_barrels_stay_bounded() -> None:
+    import time
+
+    from wythe_plugin_hub_topology.manifest import _clean_glob, glob_match
+    from wythe_plugin_hub_topology.surfaces import _BARREL_NAMED_RE, _clause_exports
+
+    errors: list[str] = []
+    assert _clean_glob("**/**/**/**/**/**/x/**", "paths", errors) == "**/x/**"
+    assert _clean_glob("a/*b*c*d*e*f*g*h*i*j", "paths", errors) is None
+    assert _clean_glob("../outside/**", "paths", errors) is None
+    assert len(errors) == 2
+    started = time.perf_counter()
+    assert not glob_match("a/" * 5000 + "y", "**/x/**")
+    hostile = "export {" + " name" * 100_000
+    assert list(_BARREL_NAMED_RE.finditer(hostile)) == []
+    assert time.perf_counter() - started < 1.0
+    match = next(_BARREL_NAMED_RE.finditer("export { Foo as Bar, ClaimDetailCard } from './Card';"))
+    assert match.group("spec") == "./Card"
+    assert _clause_exports(match.group("clause"), "ClaimDetailCard")
+    assert _clause_exports(match.group("clause"), "Bar")
+    assert not _clause_exports(match.group("clause"), "Claim")
