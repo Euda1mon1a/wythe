@@ -85,7 +85,7 @@ peek_containers:             # extra overlay primitives beyond the built-ins
 include_conventions: false   # true: also add convention hubs the manifest does not list
 ```
 
-When a file matches several globs, the most specific glob wins. Manifests come from the scanned repository, so the plugin treats them as untrusted input. Each glob is limited to 256 characters and 8 wildcards, a manifest to 512 globs, and runs of `**/` are collapsed. A manifest that cannot be used
+When a file matches several globs, the most specific glob wins. Manifests come from the scanned repository, so the plugin treats them as untrusted input. Each glob is limited to 256 characters and 8 wildcards, a manifest to 512 globs, and runs of `**/` are collapsed. Globs are matched segment by segment without regular expressions, so a crafted pattern cannot cause catastrophic backtracking. A whole `**` segment spans directories; `*` and `?` stay within one segment. A manifest that cannot be used
 (a symlink out of the repository, more than 256 KiB, invalid YAML, or failed validation) is
 reported in the payload and in the viewer. Hubs then fall back to the conventions above.
 

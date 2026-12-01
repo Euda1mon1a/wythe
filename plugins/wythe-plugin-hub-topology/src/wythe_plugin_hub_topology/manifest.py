@@ -43,33 +43,75 @@ class HubManifest:
     errors: list[str] = field(default_factory=list)
 
 
-@lru_cache(maxsize=512)
-def _glob_regex(pattern: str) -> re.Pattern[str]:
-    """Compile a repo-relative POSIX glob where `**` spans directories and `*` does not."""
-    out: list[str] = []
-    i = 0
-    while i < len(pattern):
-        ch = pattern[i]
-        if pattern.startswith("**/", i):
-            out.append("(?:.*/)?")
-            i += 3
-        elif pattern.startswith("**", i):
-            out.append(".*")
-            i += 2
-        elif ch == "*":
-            out.append("[^/]*")
+MAX_MATCH_PATH_CHARS = 1024
+
+
+def _segment_match(name: str, pat: str) -> bool:
+    """Match one path segment against `*` / `?` with the iterative star-backtrack scan.
+
+    No regex engine is involved: the scan revisits at most the span since the last `*`,
+    so cost is bounded by `len(name) * len(pat)` on these short, capped segments.
+    """
+    i = j = 0
+    star = -1
+    mark = 0
+    while i < len(name):
+        if j < len(pat) and (pat[j] == "?" or pat[j] == name[i]):
             i += 1
-        elif ch == "?":
-            out.append("[^/]")
-            i += 1
+            j += 1
+        elif j < len(pat) and pat[j] == "*":
+            star, mark = j, i
+            j += 1
+        elif star != -1:
+            j = star + 1
+            mark += 1
+            i = mark
         else:
-            out.append(re.escape(ch))
-            i += 1
-    return re.compile("^" + "".join(out) + "$")
+            return False
+    while j < len(pat) and pat[j] == "*":
+        j += 1
+    return j == len(pat)
+
+
+@lru_cache(maxsize=512)
+def _glob_segments(pattern: str) -> tuple[str, ...]:
+    return tuple(seg for seg in pattern.split("/") if seg)
 
 
 def glob_match(rel_path: str, pattern: str) -> bool:
-    return bool(_glob_regex(pattern).match(rel_path))
+    """Repo-relative POSIX glob: a whole `**` segment spans directories, `*` / `?` do not.
+
+    Matching simulates the pattern as a set of live positions over path segments, so it never
+    backtracks across the path: cost is O(segments x pattern segments x segment match).
+    """
+    if len(rel_path) > MAX_MATCH_PATH_CHARS:
+        return False
+    pat = _glob_segments(pattern)
+
+    def closure(states: set[int]) -> set[int]:
+        out = set(states)
+        stack = list(states)
+        while stack:
+            k = stack.pop()
+            if k < len(pat) and pat[k] == "**" and k + 1 not in out:
+                out.add(k + 1)
+                stack.append(k + 1)
+        return out
+
+    states = closure({0})
+    for seg in (s for s in rel_path.split("/") if s):
+        nxt: set[int] = set()
+        for k in states:
+            if k >= len(pat):
+                continue
+            if pat[k] == "**":
+                nxt.add(k)
+            elif _segment_match(seg, pat[k]):
+                nxt.add(k + 1)
+        if not nxt:
+            return False
+        states = closure(nxt)
+    return len(pat) in states
 
 
 def glob_specificity(pattern: str) -> int:

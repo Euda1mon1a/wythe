@@ -199,6 +199,12 @@ def test_untrusted_manifest_globs_and_barrels_stay_bounded() -> None:
     assert len(errors) == 2
     started = time.perf_counter()
     assert not glob_match("a/" * 5000 + "y", "**/x/**")
+    # In-segment wildcard runs must not backtrack catastrophically on long hostile names.
+    assert not glob_match("a" * 1000, "**a**a**a**a**b")
+    assert not glob_match("/".join(["a"] * 500), "**/a/**/a/**/a/**/b")
+    assert glob_match("frontend/src/features/claims/api.ts", "frontend/src/features/claims/**")
+    assert not glob_match("frontend/src/features/claimsx/api.ts", "frontend/src/features/claims/**")
+    assert glob_match("x/m/n/y", "x/**/y") and not glob_match("a/b/c/d.tsx", "a/*/d.tsx")
     hostile = "export {" + " name" * 100_000
     assert list(_BARREL_NAMED_RE.finditer(hostile)) == []
     assert time.perf_counter() - started < 1.0
