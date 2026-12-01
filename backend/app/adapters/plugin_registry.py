@@ -18,12 +18,13 @@ import importlib.metadata
 import importlib.util
 import inspect
 import json
+import re
 import sys
 import sysconfig
 import threading
 import urllib.parse
 import urllib.request
-from collections.abc import Callable, Collection, Iterator, Sequence
+from collections.abc import Callable, Collection, Iterator, Mapping, Sequence
 from contextlib import contextmanager
 from contextvars import ContextVar
 from dataclasses import dataclass, field
@@ -62,6 +63,13 @@ StratumExpandHookFn = Callable[
     [Path, TruthAtlasReport, str, MicroStratumZoom],
     StratumExpansionResult,
 ]
+PluginViewHookFn = Callable[[Path, TruthAtlasReport, Mapping[str, str]], Mapping[str, Any]]
+
+# Plugin view keys appear in URLs (`/api/v1/scans/{slug}/views/{key}`), so keep them to a
+# conservative slug alphabet and cap serialized payloads well under the HTTP body budget.
+_VIEW_KEY_RE = re.compile(r"^[a-z][a-z0-9-]{0,63}$")
+MAX_PLUGIN_VIEW_BYTES = 8 * 1024 * 1024
+MAX_PLUGIN_VIEW_PARAMS = 16
 
 _ORIGIN_ORDER: dict[PluginOrigin, int] = {
     "builtin": 0,
@@ -165,6 +173,22 @@ class PluginMcpToolSpec:
     handler: Callable[[Any, dict[str, Any]], Any]
 
 
+@dataclass(frozen=True)
+class PluginViewSpec:
+    """Optional read-only structured view a plugin derives from a scan report (#146).
+
+    Core serves the payload at `GET /api/v1/scans/{slug}/views/{key}` without knowing its
+    domain shape: the handler returns a JSON object that names its own `schema` identifier,
+    so new human-facing projections never add domain-specific fields to core schemas.
+    """
+
+    key: str
+    title: str
+    handler: PluginViewHookFn
+    description: str = ""
+    schema_id: str = ""
+
+
 @runtime_checkable
 class ManipulatorAugmenterPlugin(Protocol):
     """Protocol for Tier-2 post-extraction graph/boundary augmenter plugins."""
@@ -223,6 +247,7 @@ _ALL_INTERACTION_CAPABILITIES: tuple[str, ...] = (
     "viewport_timeline",
     "mcp_tools",
     "cli_companion",
+    "structured_views",
 )
 
 
@@ -251,6 +276,7 @@ class WythePluginSpec:
     stack_profiles: tuple[PluginStackProfileSpec, ...] = ()
     interaction_capabilities: tuple[str, ...] = ()
     evidence_source_kinds: tuple[EvidenceSourceKind, ...] = ()
+    views: tuple[PluginViewSpec, ...] = ()
 
     def resolved_interaction_capabilities(self) -> tuple[list[str], list[str]]:
         """Return `(supported_capabilities, unsupported_capabilities)` for discovery."""
@@ -277,6 +303,8 @@ class WythePluginSpec:
                 supported.append("mcp_tools")
             if self.cli_subcommands or self.companion_handlers:
                 supported.append("cli_companion")
+            if self.views:
+                supported.append("structured_views")
         unsupported = [cap for cap in _ALL_INTERACTION_CAPABILITIES if cap not in supported]
         return supported, unsupported
 
@@ -312,6 +340,7 @@ class WythePluginSpec:
             "enabled_by_default": self.enabled_by_default,
             "rules": [r.rule_code for r in self.rules],
             "mcp_tools": [t.name for t in self.mcp_tools],
+            "views": [v.key for v in self.views],
             "cli_subcommands": sorted(self.cli_subcommands),
             "stack_profiles": [p.slug for p in self.stack_profiles],
             "tier_adapters": tier_adapter_names,
@@ -496,6 +525,49 @@ def _coerce_mcp_tool_specs(raw_tools: object) -> tuple[PluginMcpToolSpec, ...]:
     return tuple(out)
 
 
+def _coerce_view_specs(raw_views: object) -> tuple[PluginViewSpec, ...]:
+    """Normalize `views` declarations into validated `PluginViewSpec` tuples (#146)."""
+    if raw_views is None:
+        return ()
+    if isinstance(raw_views, (PluginViewSpec, dict)):
+        raw_views = [raw_views]
+    if not isinstance(raw_views, (list, tuple)):
+        raise TypeError("Plugin `views` must be a list/tuple of PluginViewSpec or dict.")
+    out: list[PluginViewSpec] = []
+    seen_keys: set[str] = set()
+    for item in raw_views:
+        if isinstance(item, PluginViewSpec):
+            key, title, handler = item.key, item.title, item.handler
+            description, schema_id = item.description, item.schema_id
+        elif isinstance(item, dict):
+            key = str(item.get("key") or "")
+            title = str(item.get("title") or key)
+            handler = item.get("handler")
+            description = str(item.get("description") or "")
+            schema_id = str(item.get("schema_id") or "")
+        else:
+            raise TypeError(f"Unsupported plugin view declaration: {type(item).__name__}")
+        if not _VIEW_KEY_RE.fullmatch(key):
+            raise ValueError(
+                f"Plugin view key {key!r} must match {_VIEW_KEY_RE.pattern} (lowercase slug)."
+            )
+        if not callable(handler):
+            raise TypeError(f"Plugin view {key!r} declares a non-callable handler.")
+        if key in seen_keys:
+            raise ValueError(f"Duplicate plugin view key {key!r} within one plugin.")
+        seen_keys.add(key)
+        out.append(
+            PluginViewSpec(
+                key=key,
+                title=title,
+                handler=handler,
+                description=description,
+                schema_id=schema_id,
+            )
+        )
+    return tuple(out)
+
+
 def _coerce_callable_map(raw_map: object, *, label: str) -> dict[str, Callable[..., Any]]:
     if not raw_map:
         return {}
@@ -662,6 +734,13 @@ def _coerce_plugin_specs(
                         item.display_adapters, label="display_adapters"
                     ),
                     stack_profiles=_coerce_stack_profile_specs(item.stack_profiles),
+                    interaction_capabilities=tuple(
+                        cap
+                        for cap in item.interaction_capabilities
+                        if cap in _ALL_INTERACTION_CAPABILITIES
+                    ),
+                    evidence_source_kinds=item.evidence_source_kinds,
+                    views=_coerce_view_specs(item.views),
                 )
             )
             continue
@@ -694,6 +773,7 @@ def _coerce_plugin_specs(
         )
         s_profiles = _coerce_stack_profile_specs(getattr(item, "stack_profiles", ()))
         has_stack = bool(t_adapters or m_adapters or d_adapters or s_profiles)
+        view_specs = _coerce_view_specs(getattr(item, "views", ()))
 
         if not (
             has_stratum
@@ -704,6 +784,7 @@ def _coerce_plugin_specs(
             or mcp_tools
             or cli_subcommands
             or companion_handlers
+            or view_specs
         ):
             raise TypeError(
                 f"Unsupported Wythe plugin object of type '{type(item).__name__}' for '{default_name}'."
@@ -759,6 +840,7 @@ def _coerce_plugin_specs(
                 manipulator_adapters=m_adapters,
                 display_adapters=d_adapters,
                 stack_profiles=s_profiles,
+                views=view_specs,
             )
         )
     return specs
@@ -2046,3 +2128,121 @@ def run_plugin_companion_handlers(
                         f"failed and was isolated: {type(exc).__name__}: {exc}"
                     )
     return results
+
+
+@dataclass(frozen=True)
+class RegisteredPluginView:
+    """A `PluginViewSpec` bound to the enabled plugin that declared it."""
+
+    plugin_name: str
+    plugin_version: str
+    plugin_origin: PluginOrigin
+    view: PluginViewSpec
+
+
+class PluginViewError(RuntimeError):
+    """A plugin view handler failed or returned a payload core cannot serve."""
+
+
+_VIEW_PARAM_KEY_RE = re.compile(r"^[a-z][a-z0-9_]{0,47}$")
+_MAX_VIEW_PARAM_VALUE_CHARS = 512
+
+
+def collect_enabled_plugin_views(
+    *,
+    plugins: Sequence[WythePluginSpec] | None = None,
+    enabled_names: Collection[str] | None = None,
+    disabled_names: Collection[str] | None = None,
+    allow_local_plugins: bool = False,
+    local_plugin_modules: Sequence[str] | None = None,
+    notes_out: list[str] | None = None,
+) -> list[RegisteredPluginView]:
+    """Collect structured views from enabled plugins; the first declaration of a key wins.
+
+    Discovery order is deterministic (builtin, then entry points, then opt-in local modules),
+    so a later plugin can never shadow an earlier plugin's view key.
+    """
+    specs = (
+        list(plugins)
+        if plugins is not None
+        else discover_plugins(
+            allow_local_plugins=allow_local_plugins,
+            local_plugin_modules=local_plugin_modules,
+            notes_out=notes_out,
+        )
+    )
+    out: list[RegisteredPluginView] = []
+    owners: dict[str, str] = {}
+    for spec in specs:
+        if not _is_spec_enabled(spec, enabled_names, disabled_names):
+            continue
+        for view in spec.views:
+            owner = owners.get(view.key)
+            if owner is not None:
+                if notes_out is not None:
+                    notes_out.append(
+                        f"Plugin '{spec.name}' view '{view.key}' ignored: key already served by "
+                        f"plugin '{owner}'."
+                    )
+                continue
+            owners[view.key] = spec.name
+            out.append(
+                RegisteredPluginView(
+                    plugin_name=spec.name,
+                    plugin_version=spec.version or "unknown",
+                    plugin_origin=spec.origin,
+                    view=view,
+                )
+            )
+    return out
+
+
+def _clean_view_params(params: Mapping[str, str] | None) -> dict[str, str]:
+    if not params:
+        return {}
+    if len(params) > MAX_PLUGIN_VIEW_PARAMS:
+        raise ValueError(f"At most {MAX_PLUGIN_VIEW_PARAMS} view parameters are accepted.")
+    clean: dict[str, str] = {}
+    for key, value in params.items():
+        if not isinstance(key, str) or not _VIEW_PARAM_KEY_RE.fullmatch(key):
+            raise ValueError(f"Invalid view parameter name {key!r}.")
+        text = str(value)
+        if len(text) > _MAX_VIEW_PARAM_VALUE_CHARS or "\x00" in text:
+            raise ValueError(f"View parameter {key!r} is too long or contains NUL.")
+        clean[key] = text
+    return clean
+
+
+def run_plugin_view(
+    repo_root: Path,
+    report: TruthAtlasReport,
+    registered: RegisteredPluginView,
+    params: Mapping[str, str] | None = None,
+) -> dict[str, Any]:
+    """Run one plugin view over a detached report copy and return a plain JSON object.
+
+    The handler never receives the live report, its payload must be a JSON object that
+    serializes within `MAX_PLUGIN_VIEW_BYTES`, and any handler fault surfaces as
+    `PluginViewError` instead of a partial payload.
+    """
+    clean_params = _clean_view_params(params)
+    view = registered.view
+    label = f"Plugin '{registered.plugin_name}' view '{view.key}'"
+    try:
+        payload = view.handler(repo_root, report.model_copy(deep=True), dict(clean_params))
+    except ValueError:
+        raise
+    except Exception as exc:
+        raise PluginViewError(f"{label} failed: {type(exc).__name__}: {exc}") from exc
+    if not isinstance(payload, Mapping):
+        raise PluginViewError(f"{label} returned {type(payload).__name__}, not a JSON object.")
+    try:
+        encoded = json.dumps(payload, allow_nan=False)
+    except (TypeError, ValueError) as exc:
+        raise PluginViewError(f"{label} returned a non-JSON payload: {exc}") from exc
+    if len(encoded.encode("utf-8")) > MAX_PLUGIN_VIEW_BYTES:
+        raise PluginViewError(f"{label} payload exceeds {MAX_PLUGIN_VIEW_BYTES} bytes.")
+    decoded = json.loads(encoded)
+    if not isinstance(decoded, dict):
+        raise PluginViewError(f"{label} payload did not decode to a JSON object.")
+    return decoded

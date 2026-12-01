@@ -467,6 +467,7 @@ _mcp_tool_intent_re = re.compile(
     r"|tier(?:_filter)?|subkind(?:_filter)?|edge[_ -]?filter|salien(?:ce|t)|select(?:ed|ion)?"
     r"|working[_ -]?set|compact(?:_visible)?|flatten(?:_?2d)?|group[_ -]?by|reset[_ -]?filters"
     r"|blast(?:\s+|[-_])radius|lineage(?:\s+|[-_])cone|plugins?"
+    r"|hubs?(?:[_ -]?(?:map|focus))?|peeks?|handoffs?|embedded\s+views?"
     r"|show\s+me|delet(?:e|ed|ing|ion)|remov(?:e|ed|ing)|affect(?:s|ed)?"
     r"|break(?:s|ing)?|broken|callers?|who\s+calls|used\s+by"
     r")\b",
@@ -1406,6 +1407,7 @@ def build_ask_instructions(
             "camera. When asked to focus, move, fly, frame, or tour the 3D camera, switch lens/layout/zoom stratum, "
             "apply filters (`only_flagged`/`flagged_only`, `isolate_cone`, `tier_filter`, `subkind_filter`, "
             "`edge_filter`, `working_set_only`, `compact_visible`, `flatten_2d`, `group_by`, `reset_filters`), "
+            "open the Hub & Surface Map (`active_tab='hubs'`, `hub_focus_id`), "
             "or inspect unshown nodes outside the current frustum, you MUST call `wythe_focus_camera` (or the "
             "corresponding MCP tool) BEFORE claiming any UI/view mutation, and ground your answer in the returned "
             "tool payload (including honest `delivery_state`). NEVER state in prose that you switched, filtered, "

@@ -1,0 +1,21 @@
+[build-system]
+requires = ["hatchling"]
+build-backend = "hatchling.build"
+
+[project]
+name = "wythe-plugin-hub-topology"
+version = "0.1.0"
+description = "Read-only Wythe plugin that rolls a web app's display tier into Hubs, Embedded Views, Peeks and Handoffs with Read/Write API doors and table lineage (#146)."
+readme = "README.md"
+license = "MIT"
+requires-python = ">=3.12"
+# Needs the core `PluginViewSpec` hook and `/api/v1/scans/{slug}/views/{key}` (first core
+# release after 0.2.9). Tree-sitter grammars upgrade surface classification from import-graph
+# heuristics to CST evidence; install `wythe[treesitter]` for peek/handoff detection.
+dependencies = ["wythe>=0.2.9", "pyyaml>=6.0.2"]
+
+[project.entry-points."wythe.plugins"]
+hub-topology = "wythe_plugin_hub_topology.plugin:PLUGIN_SPEC"
+
+[tool.hatch.build.targets.wheel]
+packages = ["src/wythe_plugin_hub_topology"]

@@ -316,6 +316,7 @@ def record_ui_focus(
                 or _eff_field("compact_visible") != prev.get("compact_visible", False)
                 or _eff_field("flatten_2d") != prev.get("flatten_2d", False)
                 or _eff_field("group_by") != prev.get("group_by", "none")
+                or _eff_field("hub_focus_id") != prev.get("hub_focus_id")
                 or _eff_field("z_wythe_slice") != prev.get("z_wythe_slice", "all")
                 or _eff_field("zoom_stratum") != prev.get("zoom_stratum", 1)
             )
@@ -735,6 +736,8 @@ def explain_ui_focus(
     compact_visible = bool(saved.get("compact_visible", False))
     flatten_2d = bool(saved.get("flatten_2d", False))
     group_by = str(saved.get("group_by") or "none")
+    raw_hub_focus = saved.get("hub_focus_id")
+    hub_focus_id = str(raw_hub_focus)[:200] if isinstance(raw_hub_focus, str) and raw_hub_focus else None
     z_wythe_slice = str(saved.get("z_wythe_slice") or "all")
     raw_zoom = saved.get("zoom_stratum", 1)
     zoom_stratum = raw_zoom if raw_zoom in (1, 2, 3) and not isinstance(raw_zoom, bool) else 1
@@ -747,7 +750,8 @@ def explain_ui_focus(
             f"> Session: `{resolved_sid or 'default'}` | Focus rev: `{focus_rev}` | "
             f"Evidence: `{ev_identity.evidence_revision_id}` | Follow: `{follow_state}`"
         ),
-        f"> Tab: `{active_tab}` | Lens: `{lens}` | Layout: `{layout_mode}` | Blast: `{blast_mode}` ({diff_base_ref})",
+        f"> Tab: `{active_tab}` | Lens: `{lens}` | Layout: `{layout_mode}` | Blast: `{blast_mode}` ({diff_base_ref})"
+        + (f" | Hub focus: `{hub_focus_id}`" if hub_focus_id else ""),
         (
             f"> Connected only: `{connected_only}` | Neighborhood hops: `{neighborhood_hops}` | "
             f"tier=`{tier_filter}` | subkind=`{subkind_filter}` | edge=`{edge_filter}` | "
@@ -913,6 +917,7 @@ def explain_ui_focus(
         compact_visible=compact_visible,
         flatten_2d=flatten_2d,
         group_by=group_by,
+        hub_focus_id=hub_focus_id,
         z_wythe_slice=z_wythe_slice,
         zoom_stratum=zoom_stratum,  # type: ignore[arg-type]
         visible_node_count=visible_node_count,

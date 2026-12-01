@@ -7,10 +7,16 @@ from pathlib import Path
 from typing import Annotated, Any
 
 from fastapi import APIRouter, Depends, HTTPException, Query
+from fastapi import Path as PathParam
 from fastapi.responses import PlainTextResponse
 from pydantic import BeforeValidator
 from sqlalchemy.orm import Session
 
+from app.adapters.plugin_registry import (
+    PluginViewError,
+    collect_enabled_plugin_views,
+    run_plugin_view,
+)
 from app.db.session import get_db
 from app.schemas.atlas import (
     DiffBlastRadiusReport,
@@ -18,6 +24,9 @@ from app.schemas.atlas import (
     LlmContextConeReport,
     MicroStratumZoom,
     OpenLineageBundleResponse,
+    PluginViewListResponse,
+    PluginViewRead,
+    PluginViewSummary,
     RatchetBaselineRead,
     RatchetCaptureRequest,
     ScanSnapshotSummary,
@@ -39,6 +48,7 @@ from app.services.governance_service import (
     get_target_by_slug,
     list_ratchet_baselines,
 )
+from app.services.investigation_service import get_or_run_cached_scan
 from app.services.llm_context_service import (
     DEFAULT_BRIEF_TOKENS,
     DEFAULT_CONE_NODES,
@@ -310,3 +320,71 @@ def read_target_source_route(
         raise HTTPException(status_code=403, detail=str(exc)) from exc
     except FileNotFoundError as exc:
         raise HTTPException(status_code=404, detail=str(exc)) from exc
+
+
+@router.get("/{target_slug}/views", response_model=PluginViewListResponse)
+def list_target_plugin_views(target_slug: str, db: DbSession) -> PluginViewListResponse:
+    """List structured views that enabled plugins can derive from this target's scan."""
+    target = get_target_by_slug(db, target_slug)
+    if target is None:
+        raise HTTPException(status_code=404, detail=f"Target '{target_slug}' not found")
+    load_errors: list[str] = []
+    registered = collect_enabled_plugin_views(notes_out=load_errors)
+    return PluginViewListResponse(
+        target_slug=target.slug,
+        views=[
+            PluginViewSummary(
+                key=r.view.key,
+                title=r.view.title,
+                description=r.view.description,
+                schema_id=r.view.schema_id,
+                plugin_name=r.plugin_name,
+                plugin_version=r.plugin_version,
+            )
+            for r in registered
+        ],
+        load_errors=load_errors,
+    )
+
+
+@router.get("/{target_slug}/views/{view_key}", response_model=PluginViewRead)
+def read_target_plugin_view(
+    target_slug: str,
+    view_key: Annotated[str, PathParam(pattern=r"^[a-z][a-z0-9-]{0,63}$")],
+    db: DbSession,
+) -> PluginViewRead:
+    """Compute one plugin view over the cached strict scan of this target (read-only)."""
+    target = get_target_by_slug(db, target_slug)
+    if target is None:
+        raise HTTPException(status_code=404, detail=f"Target '{target_slug}' not found")
+    registered = next(
+        (r for r in collect_enabled_plugin_views() if r.view.key == view_key), None
+    )
+    if registered is None:
+        raise HTTPException(
+            status_code=404,
+            detail=(
+                f"No enabled plugin serves view '{view_key}'. Install the plugin that provides "
+                "it (see `wythe plugins`) and restart `wythe serve`."
+            ),
+        )
+    report = get_or_run_cached_scan(db, target, strict_gate=True)
+    try:
+        payload = run_plugin_view(Path(target.repo_path).resolve(), report, registered)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    except PluginViewError as exc:
+        raise HTTPException(status_code=502, detail=str(exc)) from exc
+    return PluginViewRead(
+        target_slug=target.slug,
+        key=registered.view.key,
+        title=registered.view.title,
+        schema_id=registered.view.schema_id,
+        plugin_name=registered.plugin_name,
+        plugin_version=registered.plugin_version,
+        source_commit=report.source_commit,
+        content_digest=report.content_digest,
+        observed_at=report.observed_at,
+        worktree_dirty=report.worktree_dirty,
+        payload=payload,
+    )

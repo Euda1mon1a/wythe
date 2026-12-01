@@ -96,6 +96,7 @@ def get_registered_plugins() -> PluginListResponse:
                 ),
                 rules=[r.rule_code for r in spec.rules],
                 mcp_tools=[t.name for t in spec.mcp_tools],
+                views=[v.key for v in spec.views],
                 cli_subcommands=sorted(spec.cli_subcommands),
                 stack_profiles=[p.slug for p in spec.stack_profiles],
                 tier_adapters=[

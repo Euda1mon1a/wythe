@@ -46,7 +46,7 @@ let monotonicDrawerCameraRevision = 0;
 export type SelectedEngineChoice = 'auto' | 'apple' | 'chrome' | 'local';
 
 const MCP_TOOL_INTENT_RE =
-  /\b(?:mcp|wythe_[a-z0-9_]+|atlas_[a-z0-9_]+|tools?|camera|viewport|focus|fly|move|steer|pan|orbit|tour|walkthrough|chronicle|lens|layout|filter(?:s|ed|ing)?|flagged|only[-_ ]?flagged|flagged[-_ ]?only|isolat(?:e|ed|ing|ion)|cone|salien(?:ce|t)|tier|subkind|working[-_ ]?set|compact|flatten|flat\s*2d|group[-_ ]?by|reset(?:\s+filters?)?|select|highlight|zoom|strat(?:um|a)|frustum|unshown|off[- ]?screen|outside|blast(?:\s+|[-_])radius|lineage(?:\s+|[-_])cone|plugins?|show\s+me|delet(?:e|ed|ing|ion)|remov(?:e|ed|ing)|affect(?:s|ed)?|break(?:s|ing)?|broken|callers?|who\s+calls|used\s+by)\b/i;
+  /\b(?:mcp|wythe_[a-z0-9_]+|atlas_[a-z0-9_]+|tools?|camera|viewport|focus|fly|move|steer|pan|orbit|tour|walkthrough|chronicle|lens|layout|filter(?:s|ed|ing)?|flagged|only[-_ ]?flagged|flagged[-_ ]?only|isolat(?:e|ed|ing|ion)|cone|salien(?:ce|t)|tier|subkind|working[-_ ]?set|compact|flatten|flat\s*2d|group[-_ ]?by|reset(?:\s+filters?)?|select|highlight|zoom|strat(?:um|a)|frustum|unshown|off[- ]?screen|outside|blast(?:\s+|[-_])radius|lineage(?:\s+|[-_])cone|plugins?|hubs?(?:[-_ ]?(?:map|focus))?|peeks?|handoffs?|embedded\s+views?|show\s+me|delet(?:e|ed|ing|ion)|remov(?:e|ed|ing)|affect(?:s|ed)?|break(?:s|ing)?|broken|callers?|who\s+calls|used\s+by)\b/i;
 
 function questionRequestsMcpTools(question: string): boolean {
   return MCP_TOOL_INTENT_RE.test(question.trim());

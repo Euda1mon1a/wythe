@@ -545,6 +545,8 @@ def build_viewport_permalink(
         pairs.append(("group_by", urllib.parse.quote(cmd.group_by, safe="")))
     if cmd.active_tab and cmd.active_tab != "3d":
         pairs.append(("tab", urllib.parse.quote(cmd.active_tab, safe="")))
+    if cmd.hub_focus_id:
+        pairs.append(("hub_focus", urllib.parse.quote(cmd.hub_focus_id, safe="")))
 
     fragment = "&".join(f"{key}={val}" for key, val in pairs)
     prefix = base_origin.rstrip("/") if base_origin else ""

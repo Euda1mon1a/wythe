@@ -101,6 +101,7 @@ pythonpath = [
   "plugins/wythe-plugin-binary/src",
   "plugins/wythe-plugin-wiretap/src",
   "plugins/wythe-plugin-agent-discordance/src",
+  "plugins/wythe-plugin-hub-topology/src",
 ]
 
 [tool.ruff]
@@ -115,6 +116,7 @@ src = [
   "plugins/wythe-plugin-binary/src",
   "plugins/wythe-plugin-wiretap/src",
   "plugins/wythe-plugin-agent-discordance/src",
+  "plugins/wythe-plugin-hub-topology/src",
 ]
 target-version = "py312"
 line-length = 100

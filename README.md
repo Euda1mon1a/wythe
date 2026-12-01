@@ -321,6 +321,11 @@ binary strata (`0` target-binary/`ldd` or build-tool execution;
   continuity, cross-agent isolation, hop-only vs caller-verified
   attribution, and missing SDK authorization receipt checks
   (`DISC-001`, `DISC-002`, MCP `wythe_agent_discordance`).
+- `wythe-plugin-hub-topology` (`#146`): Hub & Surface Map. Rolls the display
+  tier into hubs and classifies cross-hub Embedded Views, center/side Peeks and
+  Handoffs, each with its Read/Write API doors and tables. Configured by
+  `.wythe/hubs.yaml` or inferred from route conventions. Served as plugin view
+  `hub-topology`, the `Hub & Surface Map` tab and MCP `wythe_hub_topology`.
 - `wythe-plugin-agent-harness`, `wythe-plugin-cpsat`, &
   `wythe-plugin-solver-chronicle`: Agent prompt/tool hygiene
   (`AGENT-001..003`), domain CP-SAT lineage, and 6-phase chronicles.

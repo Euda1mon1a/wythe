@@ -347,6 +347,46 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/scans/{target_slug}/views": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * List Target Plugin Views
+         * @description List structured views that enabled plugins can derive from this target's scan.
+         */
+        get: operations["list_target_plugin_views_api_v1_scans__target_slug__views_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/scans/{target_slug}/views/{view_key}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Read Target Plugin View
+         * @description Compute one plugin view over the cached strict scan of this target (read-only).
+         */
+        get: operations["read_target_plugin_view_api_v1_scans__target_slug__views__view_key__get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/rules": {
         parameters: {
             query?: never;
@@ -2997,6 +3037,8 @@ export interface components {
             rules?: string[];
             /** Mcp Tools */
             mcp_tools?: string[];
+            /** Views */
+            views?: string[];
             /** Cli Subcommands */
             cli_subcommands?: string[];
             /** Stack Profiles */
@@ -3014,6 +3056,84 @@ export interface components {
              * @default true
              */
             trusted: boolean;
+        };
+        /** PluginViewListResponse */
+        PluginViewListResponse: {
+            /** Target Slug */
+            target_slug: string;
+            /** Views */
+            views?: components["schemas"]["PluginViewSummary"][];
+            /** Load Errors */
+            load_errors?: string[];
+        };
+        /**
+         * PluginViewRead
+         * @description A plugin-derived view bound to the scan identity it was computed from.
+         *
+         *     `payload` is owned by the plugin and names its own shape in `payload["schema"]`; core
+         *     only guarantees it is a JSON object computed from the scan named by `content_digest`.
+         */
+        PluginViewRead: {
+            /** Target Slug */
+            target_slug: string;
+            /** Key */
+            key: string;
+            /** Title */
+            title: string;
+            /**
+             * Schema Id
+             * @default
+             */
+            schema_id: string;
+            /** Plugin Name */
+            plugin_name: string;
+            /**
+             * Plugin Version
+             * @default unknown
+             */
+            plugin_version: string;
+            /** Source Commit */
+            source_commit: string;
+            /** Content Digest */
+            content_digest: string;
+            /**
+             * Observed At
+             * Format: date-time
+             */
+            observed_at: string;
+            /** Worktree Dirty */
+            worktree_dirty?: boolean | null;
+            /** Payload */
+            payload?: {
+                [key: string]: unknown;
+            };
+        };
+        /**
+         * PluginViewSummary
+         * @description One structured view an enabled plugin can derive from a target's scan (#146).
+         */
+        PluginViewSummary: {
+            /** Key */
+            key: string;
+            /** Title */
+            title: string;
+            /**
+             * Description
+             * @default
+             */
+            description: string;
+            /**
+             * Schema Id
+             * @default
+             */
+            schema_id: string;
+            /** Plugin Name */
+            plugin_name: string;
+            /**
+             * Plugin Version
+             * @default unknown
+             */
+            plugin_version: string;
         };
         /**
          * PolicyBindingCandidate
@@ -4021,7 +4141,9 @@ export interface components {
             /** Group By */
             group_by?: ("none" | "cluster" | "subkind") | null;
             /** Active Tab */
-            active_tab?: ("3d" | "index" | "governance" | "understanding" | "lineage" | "gate") | null;
+            active_tab?: ("3d" | "index" | "governance" | "understanding" | "lineage" | "gate" | "hubs") | null;
+            /** Hub Focus Id */
+            hub_focus_id?: string | null;
             /** Open Drawer */
             open_drawer?: boolean | null;
             /**
@@ -4215,6 +4337,8 @@ export interface components {
              * @default none
              */
             group_by: string;
+            /** Hub Focus Id */
+            hub_focus_id?: string | null;
             /**
              * Z Wythe Slice
              * @default all
@@ -4397,6 +4521,8 @@ export interface components {
              * @default none
              */
             group_by: string;
+            /** Hub Focus Id */
+            hub_focus_id?: string | null;
             /**
              * Z Wythe Slice
              * @default all
@@ -4879,7 +5005,9 @@ export interface components {
             /** Group By */
             group_by?: ("none" | "cluster" | "subkind") | null;
             /** Active Tab */
-            active_tab?: ("3d" | "index" | "governance" | "understanding" | "lineage" | "gate") | null;
+            active_tab?: ("3d" | "index" | "governance" | "understanding" | "lineage" | "gate" | "hubs") | null;
+            /** Hub Focus Id */
+            hub_focus_id?: string | null;
             /** Open Drawer */
             open_drawer?: boolean | null;
             /**
@@ -5763,6 +5891,69 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["SourceSnippetRead"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    list_target_plugin_views_api_v1_scans__target_slug__views_get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                target_slug: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["PluginViewListResponse"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    read_target_plugin_view_api_v1_scans__target_slug__views__view_key__get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                target_slug: string;
+                view_key: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["PluginViewRead"];
                 };
             };
             /** @description Validation Error */

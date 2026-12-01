@@ -46,6 +46,7 @@ import { AskWytheDrawer } from '@/components/AskWytheDrawer';
 import { CommandPalette } from '@/components/CommandPalette';
 import { GateAndRulesView } from '@/components/GateAndRulesView';
 import { InvestigationSessionBar } from '@/components/InvestigationCollabControls';
+import { HubSurfaceMapView } from '@/components/HubSurfaceMapView';
 import { LineageExplorer } from '@/components/LineageExplorer';
 import { NodeInspector } from '@/components/NodeInspector';
 import { WhatsThisModal } from '@/components/WhatsThisModal';
@@ -143,7 +144,7 @@ const StratifiedScene3D = dynamic(
   },
 );
 
-type WorkspaceTab = '3d' | 'lineage' | 'gate' | 'index';
+type WorkspaceTab = '3d' | 'lineage' | 'gate' | 'index' | 'hubs';
 
 export default function WytheWorkspacePage() {
   const { data: targets = [], isLoading: loadingTargets } = useTargets();
@@ -154,9 +155,12 @@ export default function WytheWorkspacePage() {
     lineage: null,
     gate: null,
     index: null,
+    hubs: null,
   });
   const [activeSlug, setActiveSlug] = useState<string>('');
   const [activeTab, setActiveTab] = useState<WorkspaceTab>('3d');
+  // Hub & Surface Map selection (#146): `hub:<key>` or `surface:...` from the hub-topology view.
+  const [hubFocusId, setHubFocusId] = useState<string | null>(null);
   const [selectedNodeId, setSelectedNodeId] = useState<string | null>(null);
   const [selectedFindingId, setSelectedFindingId] = useState<string | null>(null);
   const [selectedEdgeId, setSelectedEdgeId] = useState<string | null>(null);
@@ -440,6 +444,7 @@ export default function WytheWorkspacePage() {
       setSelectedNodeId(null);
       setSelectedFindingId(null);
       setSelectedEdgeId(null);
+      setHubFocusId(null);
       setTierFilter('all');
       setSubkindFilter('all');
       setEdgeFilter('all');
@@ -673,6 +678,7 @@ export default function WytheWorkspacePage() {
     flatten2D,
     groupBy,
     activeTab,
+    hubFocusId,
     zWytheSlice,
     requestedZoomStratum,
     framingPreset: 'iso_overview' as FramingPreset,
@@ -704,6 +710,7 @@ export default function WytheWorkspacePage() {
       flatten2d?: boolean | null;
       groupBy?: ViewportGroupByChoice | null;
       activeTab?: ViewportTabChoice | null;
+      hubFocusId?: string | null;
       openDrawer?: boolean | null;
       resetFilters?: boolean;
       isTimelineStep?: boolean;
@@ -729,6 +736,7 @@ export default function WytheWorkspacePage() {
         setFlatten2D(false);
         setGroupBy('none');
         setCollapsedGroups(new Set());
+        setHubFocusId(null);
         if (!beat.zWytheSlice) setZWytheSlice('all');
       }
 
@@ -762,6 +770,10 @@ export default function WytheWorkspacePage() {
         } else {
           setActiveTab(beat.activeTab);
         }
+      }
+      if (beat.hubFocusId != null) {
+        setHubFocusId(beat.hubFocusId || null);
+        if (beat.hubFocusId && beat.activeTab == null) setActiveTab('hubs');
       }
       if (beat.openDrawer === true) setAskDrawerOpen(true);
       else if (beat.openDrawer === false) setAskDrawerOpen(false);
@@ -962,6 +974,8 @@ export default function WytheWorkspacePage() {
             (beat.resetFilters ? undefined : curView.groupBy !== 'none' ? curView.groupBy : undefined),
           active_tab:
             beat.activeTab ?? (curView.activeTab !== '3d' ? curView.activeTab : undefined),
+          hub_focus_id:
+            beat.hubFocusId || (beat.resetFilters ? undefined : curView.hubFocusId ?? undefined),
           framing_preset: isFilterOnlyMove ? curView.framingPreset : beat.framingPreset,
           z_wythe_slice:
             beat.zWytheSlice ??
@@ -1032,6 +1046,7 @@ export default function WytheWorkspacePage() {
           flatten2d: selected.flatten2d,
           groupBy: selected.groupBy,
           activeTab: selected.activeTab,
+          hubFocusId: selected.hubFocusId,
           openDrawer: selected.openDrawer,
           resetFilters: selected.resetFilters,
           isTimelineStep: true,
@@ -1069,6 +1084,7 @@ export default function WytheWorkspacePage() {
         flatten2d: cmd.flatten_2d ?? null,
         groupBy: cmd.group_by ?? null,
         activeTab: cmd.active_tab ?? null,
+        hubFocusId: cmd.hub_focus_id ?? null,
         openDrawer: cmd.open_drawer ?? null,
         resetFilters: Boolean(cmd.reset_filters),
         isTimelineStep: false,
@@ -1557,6 +1573,7 @@ export default function WytheWorkspacePage() {
         flatten_2d: flatten2D ? true : undefined,
         group_by: groupBy !== 'none' ? groupBy : undefined,
         active_tab: activeTab !== '3d' ? activeTab : undefined,
+        hub_focus_id: hubFocusId ?? undefined,
         framing_preset: currentAgentBeat?.framingPreset ?? 'iso_overview',
         z_wythe_slice: zWytheSlice !== 'all' ? zWytheSlice : undefined,
         zoom_stratum: requestedZoomStratum,
@@ -1591,6 +1608,7 @@ export default function WytheWorkspacePage() {
       flatten2D,
       groupBy,
       activeTab,
+      hubFocusId,
       zWytheSlice,
       requestedZoomStratum,
       agentCamState.activeEvent?.command.chronicle_timeline,
@@ -1619,6 +1637,7 @@ export default function WytheWorkspacePage() {
     flatten2D,
     groupBy,
     activeTab,
+    hubFocusId,
     zWytheSlice,
     requestedZoomStratum,
     framingPreset: currentAgentBeat?.framingPreset ?? 'iso_overview',
@@ -1771,6 +1790,7 @@ export default function WytheWorkspacePage() {
             flatten2d: item.flatten2d,
             groupBy: item.groupBy,
             activeTab: item.activeTab,
+            hubFocusId: item.hubFocusId,
             openDrawer: item.openDrawer,
             resetFilters: item.resetFilters,
             isTimelineStep: true,
@@ -1875,6 +1895,7 @@ export default function WytheWorkspacePage() {
           flatten2d: item.flatten2d,
           groupBy: item.groupBy,
           activeTab: item.activeTab,
+          hubFocusId: item.hubFocusId,
           openDrawer: item.openDrawer,
           resetFilters: item.resetFilters,
           isTimelineStep: true,
@@ -2219,6 +2240,7 @@ export default function WytheWorkspacePage() {
         compact_visible: compactVisible,
         flatten_2d: flatten2D,
         group_by: groupBy,
+        hub_focus_id: hubFocusId,
         z_wythe_slice: zWytheSlice,
         zoom_stratum: requestedZoomStratum,
         active_trace_route: activeTraceChain
@@ -2298,6 +2320,7 @@ export default function WytheWorkspacePage() {
     compactVisible,
     flatten2D,
     groupBy,
+    hubFocusId,
     zWytheSlice,
     requestedZoomStratum,
     activeTraceChain,
@@ -2523,6 +2546,7 @@ export default function WytheWorkspacePage() {
           compact_visible: compactVisible,
           flatten_2d: flatten2D,
           group_by: groupBy,
+          hub_focus_id: hubFocusId,
           z_wythe_slice: zWytheSlice,
           zoom_stratum: requestedZoomStratum,
           active_trace_route: activeTraceChain
@@ -2601,6 +2625,7 @@ export default function WytheWorkspacePage() {
       compactVisible,
       flatten2D,
       groupBy,
+      hubFocusId,
       zWytheSlice,
       requestedZoomStratum,
       activeTraceChain,
@@ -2725,6 +2750,22 @@ export default function WytheWorkspacePage() {
       });
     },
     [],
+  );
+
+  // Hub & Surface Map drill-down (#146): carry the focused hub/surface lineage into the 3D
+  // workspace as a compacted working set, so it is legible on dense graphs (Standard 2).
+  const handleOpenHubLineageIn3d = useCallback(
+    (nodeIds: string[], focusNodeId: string | null) => {
+      const known = new Set((report?.nodes ?? []).map((n) => n.id));
+      const ids = nodeIds.filter((id) => known.has(id));
+      if (ids.length === 0) return;
+      setWorkingSetIds(new Set(ids));
+      setWorkingSetActive(true);
+      setCompactVisible(true);
+      if (focusNodeId && known.has(focusNodeId)) setSelectedNodeId(focusNodeId);
+      setActiveTab('3d');
+    },
+    [report],
   );
 
   const handleCollectVisibleToWorkingSet = useCallback(
@@ -2959,6 +3000,17 @@ export default function WytheWorkspacePage() {
         run: closeAnd(() => {
           setIsFullscreen3D(false);
           setActiveTab('index');
+        }),
+      },
+      {
+        id: 'tab-hubs',
+        group: 'Workspace Tabs',
+        label: 'Switch to Hub & Surface Map',
+        subtitle: 'Hubs, embedded views, peeks, handoffs and their read/write API doors and tables',
+        shortcut: '5',
+        run: closeAnd(() => {
+          setIsFullscreen3D(false);
+          setActiveTab('hubs');
         }),
       },
       {
@@ -3271,6 +3323,9 @@ export default function WytheWorkspacePage() {
       } else if (ev.key === '4') {
         setIsFullscreen3D(false);
         setActiveTab('index');
+      } else if (ev.key === '5') {
+        setIsFullscreen3D(false);
+        setActiveTab('hubs');
       } else if (lower === 't') {
         cycleTierFilter();
       } else if (lower === 'g') {
@@ -3392,7 +3447,7 @@ export default function WytheWorkspacePage() {
     );
   };
 
-  const tabOrder: WorkspaceTab[] = ['3d', 'lineage', 'gate', 'index'];
+  const tabOrder: WorkspaceTab[] = ['3d', 'lineage', 'gate', 'index', 'hubs'];
   const handleTabKeyDown = (e: KeyboardEvent<HTMLButtonElement>, current: WorkspaceTab) => {
     const idx = tabOrder.indexOf(current);
     let nextTab: WorkspaceTab | null = null;
@@ -3740,6 +3795,7 @@ export default function WytheWorkspacePage() {
                 ['lineage', `3-Tier Lineage (${report.summary.end_to_end_chains})`],
                 ['gate', `Gate & Rules (${report.findings.length})`],
                 ['index', `Index & Adapters (${report.nodes.length})`],
+                ['hubs', 'Hub & Surface Map'],
               ] as const
             ).map(([key, label]) => (
               <button
@@ -4292,6 +4348,18 @@ export default function WytheWorkspacePage() {
                       </div>
                     )}
                   </div>
+                )}
+
+                {activeTab === 'hubs' && (
+                  <HubSurfaceMapView
+                    activeSlug={activeSlug}
+                    report={report}
+                    hubFocusId={hubFocusId}
+                    onHubFocusChange={setHubFocusId}
+                    onSelectNode={setSelectedNodeId}
+                    onSelectFinding={setSelectedFindingId}
+                    onOpenLineageIn3d={handleOpenHubLineageIn3d}
+                  />
                 )}
 
                 {activeTab === 'lineage' && (

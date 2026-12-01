@@ -65,6 +65,7 @@ GUI_VIEWPORT_PARITY_MAP: dict[str, tuple[str, str, str | None]] = {
     "compactVisible": ("compact_visible", "compact_visible", "compact_visible"),
     "flatten2D": ("flatten_2d", "flatten_2d", "flatten_2d"),
     "groupBy": ("group_by", "group_by", "group_by"),
+    "hubFocusId": ("hub_focus_id", "hub_focus_id", "hub_focus_id"),
     "zWytheSlice": ("z_wythe_slice", "z_wythe_slice", "z_wythe_slice"),
     "requestedZoomStratum": ("zoom_stratum", "zoom_stratum", "zoom_stratum"),
     "askDrawerOpen": ("open_drawer", "open_drawer", None),
@@ -251,6 +252,7 @@ def test_gui_viewport_controls_have_1_to_1_schema_tool_and_readback_parity() -> 
         "setEdgeFilter('all')",
         "setSearchQuery('')",
         "setBlastMode('off')",
+        "setHubFocusId(null)",
     ):
         assert expected_reset in switch_body, f"switchTargetCleanly missing {expected_reset}"
 
@@ -823,6 +825,17 @@ def test_backend_permalink_omits_defaults_and_encodes_parity_filters() -> None:
     assert "isolate_cone=1" in parity_link
     assert "working_set=1" in parity_link
     assert "compact=1" in parity_link
+
+    hub_link = build_viewport_permalink(
+        ViewportCommand(
+            target_slug="wythe",
+            active_tab="hubs",
+            hub_focus_id="surface:inbox:opens_peek:center_peek:claims:ClaimDetailCard",
+        ),
+        base_origin="",
+    )
+    assert "tab=hubs" in hub_link
+    assert "hub_focus=surface%3Ainbox%3Aopens_peek%3Acenter_peek%3Aclaims%3AClaimDetailCard" in hub_link
 
 
 def test_vlm_named_text_only_server_404_strips_image_before_tools(
