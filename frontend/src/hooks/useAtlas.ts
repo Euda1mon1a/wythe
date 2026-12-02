@@ -36,6 +36,7 @@ export const atlasKeys = {
   healthz: ['healthz'] as const,
   slots: ['adapter-slots'] as const,
   plugins: ['adapter-plugins'] as const,
+  pluginInventory: ['plugin-inventory'] as const,
   scanViews: (slug: string) => ['scan-views', slug] as const,
   scanView: (slug: string, viewKey: string, digest: string) =>
     ['scan-view', slug, viewKey, digest] as const,
@@ -131,6 +132,15 @@ export function usePlugins() {
   return useQuery({
     queryKey: atlasKeys.plugins,
     queryFn: () => atlasApi.listPlugins(),
+  });
+}
+
+/** Plugin inventory (#148). It only changes when `wythe serve` restarts, so cache it. */
+export function usePluginInventory() {
+  return useQuery({
+    queryKey: atlasKeys.pluginInventory,
+    queryFn: () => atlasApi.getPluginInventory(),
+    staleTime: 5 * 60_000,
   });
 }
 

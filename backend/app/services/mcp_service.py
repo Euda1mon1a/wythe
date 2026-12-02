@@ -16,7 +16,7 @@ from sqlalchemy.orm import Session
 
 from app import __version__
 from app.adapters.autodetect import detect_repository_stack
-from app.adapters.plugin_registry import collect_enabled_plugin_mcp_tools, discover_plugins
+from app.adapters.plugin_registry import collect_enabled_plugin_mcp_tools
 from app.db.session import get_session_factory
 from app.models import TargetProject
 from app.schemas.atlas import (
@@ -2654,37 +2654,13 @@ def _execute_tool(
         return "\n".join(lines)
 
     if canonical == "wythe_plugins":
-        load_errors: list[str] = []
-        specs = discover_plugins(
-            include_builtins=True,
-            include_entry_points=True,
-            allow_local_plugins=False,
-            strict_plugins=False,
-            notes_out=load_errors,
+        # Same inventory as `wythe plugins` and `GET /api/v1/plugins` (#148).
+        from app.services.plugin_inventory import (
+            build_plugin_inventory,
+            render_plugin_inventory_markdown,
         )
-        lines = [
-            f"# Registered Wythe Plugins ({len(specs)})",
-            "> Security boundary: `local_plugins_allowed=false` (untrusted repo code is never imported).",
-        ]
-        for spec in specs:
-            state = "enabled" if spec.enabled_by_default else "disabled"
-            ver = spec.version or "unknown"
-            sup_caps, unsup_caps = spec.resolved_interaction_capabilities()
-            ev_kinds = spec.resolved_evidence_source_kinds()
-            zoom_tag = (
-                f" | StratumPlugin zooms={list(spec.supported_zooms or (2, 3))}"
-                if spec.kind == "stratum_inspector"
-                else ""
-            )
-            lines.append(
-                f"- `{spec.name}` [{spec.kind} | {spec.origin} | v{ver} | {state}{zoom_tag}] "
-                f"sources={ev_kinds} caps={sup_caps} unsupported={unsup_caps} — {spec.description}"
-            )
-        if load_errors:
-            lines.append(f"\n## Isolated Load Errors ({len(load_errors)})")
-            for err in load_errors:
-                lines.append(f"- {err}")
-        return "\n".join(lines)
+
+        return render_plugin_inventory_markdown(build_plugin_inventory(allow_local_plugins=False))
 
     if canonical == "wythe_investigation":
         return _execute_investigation_tool(session, args)

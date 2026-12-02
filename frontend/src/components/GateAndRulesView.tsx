@@ -17,6 +17,7 @@ interface GateAndRulesViewProps {
   rules: RulePolicyRead[];
   vocabularies: PolicyVocabularyRead[];
   onSelectNode: (nodeId: string) => void;
+  onOpenPlugins?: () => void;
 }
 
 export function GateAndRulesView({
@@ -25,6 +26,7 @@ export function GateAndRulesView({
   rules,
   vocabularies,
   onSelectNode,
+  onOpenPlugins,
 }: GateAndRulesViewProps) {
   const [selectedRule, setSelectedRule] = useState<string>('ALL');
   const updateRule = useUpdateRule(activeSlug);
@@ -100,6 +102,7 @@ export function GateAndRulesView({
         activeSlug={activeSlug}
         vocabularies={vocabularies}
         onSelectNode={onSelectNode}
+        onOpenPlugins={onOpenPlugins}
       />
 
       {/* Rule Policy Table */}

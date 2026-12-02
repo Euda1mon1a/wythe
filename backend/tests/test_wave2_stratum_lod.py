@@ -427,7 +427,7 @@ def test_stratum_plugin_discovery_cli_api_mcp_and_fault_isolation(
     assert cli_main(["plugins"]) == 0
     cli_txt = capsys.readouterr().out
     assert "mock-metal-ir" in cli_txt
-    assert "stratum_inspector, StratumPlugin zooms=2,3" in cli_txt
+    assert "deep zoom: level 2, 3" in cli_txt  # #148 plain-language listing
 
     assert cli_main(["plugins", "--json"]) == 0
     cli_json = json.loads(capsys.readouterr().out)

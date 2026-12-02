@@ -11,6 +11,7 @@ from pathlib import Path
 
 import pytest
 
+from app.adapters import plugin_registry
 from app.adapters.plugin_registry import ENTRY_POINT_GROUP
 from app.cli import main as cli_main
 from wythe_plugin_agent_harness import register_wythe_plugin as register_agent_harness
@@ -123,6 +124,12 @@ def test_self_gate_and_digest_invariance_with_all_seven_plugins_enabled(
         "entry_points",
         lambda **kw: _all_seven_entry_points() if kw.get("group") == ENTRY_POINT_GROUP else [],
     )
+    # The fake distributions sit in the dev venv's site-packages, which lives inside this
+    # checkout, so the trust check would block them as "inside scanned repository". Before
+    # #148 that block was silent and this test passed with none of the seven plugins running.
+    monkeypatch.setattr(
+        plugin_registry, "_entry_point_is_trusted_install", lambda _ep, repo_root=None: (True, "")
+    )
     assert cli_main(["scan", "--strict", str(REPO_ROOT), "--json", str(all_json)]) == 0
     assert cli_main(["gate", "--strict", str(REPO_ROOT)]) == 0
     capsys.readouterr()
@@ -132,6 +139,10 @@ def test_self_gate_and_digest_invariance_with_all_seven_plugins_enabled(
     assert doc_all["gate"]["verdict"] == "PASS"
     assert doc_all["summary"]["blocking_findings"] == 0
     assert doc_all["content_digest"] == doc_core["content_digest"]
+    outcomes = {r["name"]: r["outcome"] for r in doc_all["plugin_runs"]}
+    seven = {"agent-harness", "apple_ipc", "binary", "compiler-ir", "cpsat", "solver-chronicle", "solver-internals"}
+    assert seven <= set(outcomes), outcomes
+    assert all(outcomes[name] in ("ran", "on_demand") for name in seven), outcomes
 
 
 def test_python_string_fixtures_and_comments_do_not_emit_fake_metal_dispatches(

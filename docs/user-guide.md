@@ -227,15 +227,30 @@ wythe security ownership /path/to/repo \
     (`Paused — Resume Follow`), and `Index` (`AccessibleIndexView`)
     mirrors captions and `Z`/stratum attribution via
     `aria-live="polite"`.
-  - `wythe plugins [--json]` (plus `GET /api/v1/adapters/plugins` and
-    MCP `wythe_plugins`) lists built-in (`tach-boundaries`,
-    `container-sources`) and optional `wythe.plugins` companions
-    (`wythe-plugin-agent-harness`, `wythe-plugin-cpsat`,
-    `wythe-plugin-solver-chronicle`, `wythe-plugin-apple-ipc`,
-    `wythe-plugin-compiler-ir`, `wythe-plugin-solver-internals`,
-    `wythe-plugin-binary`, `wythe-plugin-wiretap`) with explicit
-    `interaction_capabilities` and `evidence_source_kinds` without
-    executing target repo code (`--allow-local-plugins` is CLI-only).
+  - **Plugin status (#148).** `wythe plugins`, `GET /api/v1/plugins`, MCP
+    `wythe_plugins` and the viewer's **Plugins** button all read one
+    inventory and use the same states:
+    - `active`: installed, trusted, loaded and running.
+    - `blocked`: installed, but the trust check refused it. The reason and
+      the fix are shown; never pass `--allow-local-plugins` to get around it.
+    - `failed`: trusted, but it raised while loading.
+    - `disabled`: switched off with `WYTHE_DISABLED_PLUGINS=a,b` or
+      `--disable-plugin NAME` (on `scan`, `gate`, `diff`, `serve` and others).
+    - `shadowed`: another plugin with the same name won.
+    - `available`: a first-party plugin from `plugins/` that is not installed
+      (`wythe plugins --all` prints install commands).
+
+    `wythe plugins --check` exits 1 when anything is blocked or failed, and
+    `wythe plugins PATH` shows plugins as a scan of that repository would load
+    them. Plugins installed inside the scanned repository, such as a project
+    `.venv` checked out inside it, are always blocked. **A blocked plugin that
+    was expected to run makes the scan's coverage incomplete**, so `wythe gate`
+    returns `INCOMPLETE` (exit 2) instead of silently passing without it.
+    Disable it to accept the gap. Each scan report records `plugin_runs`:
+    what every plugin did (`ran`, `on_demand`, `failed`, `disabled`,
+    `blocked`), shown in the scan summary and the viewer's Plugins drawer.
+    `GET /api/v1/adapters/plugins` remains as a deprecated alias for one
+    release.
   - **Optional Solver, IR, Binary & Wiretap Companion CLI Flags:**
     When companion packages are installed (or passed via
     `--allow-local-plugins --plugin ...`), `wythe context`,

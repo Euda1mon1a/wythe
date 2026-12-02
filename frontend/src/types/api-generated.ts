@@ -28,7 +28,11 @@ export interface paths {
             path?: never;
             cookie?: never;
         };
-        /** Get Registered Plugins */
+        /**
+         * Get Registered Plugins
+         * @deprecated
+         * @description Deprecated alias kept for one release; use `GET /api/v1/plugins` (#148).
+         */
         get: operations["get_registered_plugins_api_v1_adapters_plugins_get"];
         put?: never;
         post?: never;
@@ -64,6 +68,29 @@ export interface paths {
         };
         /** Detect Target Stack */
         get: operations["detect_target_stack_api_v1_adapters_detect_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/plugins": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Get Plugin Inventory
+         * @description Every plugin in one vocabulary: active, disabled, blocked, failed, shadowed, available.
+         *
+         *     Same model as `wythe plugins --json` and the MCP `wythe_plugins` tool. Local opt-in
+         *     plugins are never loaded by the server, so `allow_local_plugins` is always false here.
+         */
+        get: operations["get_plugin_inventory_api_v1_plugins_get"];
         put?: never;
         post?: never;
         delete?: never;
@@ -2983,6 +3010,44 @@ export interface components {
             /** Unverified Conclusion */
             unverified_conclusion?: string | null;
         };
+        /**
+         * PluginInventory
+         * @description Single source for `wythe plugins`, `GET /api/v1/plugins`, MCP and the GUI (#148).
+         *
+         *     `plugins` keeps its historical meaning (registered plugins: `active` or `disabled`) so
+         *     untrusted code never appears there; `problems` holds `blocked`, `failed` and `shadowed`
+         *     rows; `available` lists first-party plugins that are not installed.
+         */
+        PluginInventory: {
+            /** Wythe Version */
+            wythe_version: string;
+            /** Entry Point Group */
+            entry_point_group: string;
+            /**
+             * Allow Local Plugins
+             * @default false
+             */
+            allow_local_plugins: boolean;
+            /**
+             * Count
+             * @default 0
+             */
+            count: number;
+            /**
+             * Needs Attention
+             * @default 0
+             */
+            needs_attention: number;
+            /** Disabled By Config */
+            disabled_by_config?: string[];
+            counts?: components["schemas"]["PluginStateCounts"];
+            /** Plugins */
+            plugins?: components["schemas"]["PluginStatusItem"][];
+            /** Problems */
+            problems?: components["schemas"]["PluginStatusItem"][];
+            /** Available */
+            available?: components["schemas"]["PluginStatusItem"][];
+        };
         /** PluginListResponse */
         PluginListResponse: {
             /** Plugins */
@@ -2994,6 +3059,42 @@ export interface components {
             local_plugins_allowed: boolean;
             /** Load Errors */
             load_errors?: string[];
+        };
+        /**
+         * PluginRunSummary
+         * @description What one plugin did during a scan (#148).
+         *
+         *     `ran`: at least one scan-time hook executed. `on_demand`: loaded and enabled, but it only
+         *     contributes views, CLI subcommands, MCP tools or deep zoom when asked. `failed`: it was
+         *     expected to run and could not. `disabled` and `blocked` never ran.
+         */
+        PluginRunSummary: {
+            /** Name */
+            name: string;
+            /**
+             * Version
+             * @default unknown
+             */
+            version: string;
+            /** Origin */
+            origin?: ("builtin" | "entry_point" | "local_opt_in") | null;
+            /**
+             * Outcome
+             * @enum {string}
+             */
+            outcome: "ran" | "failed" | "disabled" | "blocked" | "on_demand";
+            /** Phases */
+            phases?: string[];
+            /**
+             * Finding Count
+             * @default 0
+             */
+            finding_count: number;
+            /**
+             * Note
+             * @default
+             */
+            note: string;
         };
         /** PluginSpecItem */
         PluginSpecItem: {
@@ -3056,6 +3157,114 @@ export interface components {
              * @default true
              */
             trusted: boolean;
+        };
+        /** PluginStateCounts */
+        PluginStateCounts: {
+            /**
+             * Active
+             * @default 0
+             */
+            active: number;
+            /**
+             * Blocked
+             * @default 0
+             */
+            blocked: number;
+            /**
+             * Failed
+             * @default 0
+             */
+            failed: number;
+            /**
+             * Disabled
+             * @default 0
+             */
+            disabled: number;
+            /**
+             * Shadowed
+             * @default 0
+             */
+            shadowed: number;
+            /**
+             * Available
+             * @default 0
+             */
+            available: number;
+        };
+        /**
+         * PluginStatusItem
+         * @description One plugin in the unified inventory (#148). `state` uses the same words everywhere.
+         *
+         *     `active`: installed, trusted, loaded and enabled. `disabled`: loaded but switched off by
+         *     configuration. `blocked`: refused by the trust check. `failed`: trusted, but loading
+         *     raised. `shadowed`: a same-named plugin won. `available`: a first-party plugin that is
+         *     not installed. `reason` and `next_step` are plain sentences for every non-active state.
+         */
+        PluginStatusItem: {
+            /** Name */
+            name: string;
+            /**
+             * State
+             * @enum {string}
+             */
+            state: "active" | "blocked" | "failed" | "disabled" | "shadowed" | "available";
+            /** Origin */
+            origin?: ("builtin" | "entry_point" | "local_opt_in") | null;
+            /** Kind */
+            kind?: ("manipulator_augmenter" | "post_scan_check" | "stratum_inspector" | "stack_adapter") | null;
+            /**
+             * Version
+             * @default unknown
+             */
+            version: string;
+            /**
+             * Description
+             * @default
+             */
+            description: string;
+            /** Distribution */
+            distribution?: string | null;
+            /** Trusted */
+            trusted?: boolean | null;
+            /** Enabled By Default */
+            enabled_by_default?: boolean | null;
+            /**
+             * Reason
+             * @default
+             */
+            reason: string;
+            /**
+             * Next Step
+             * @default
+             */
+            next_step: string;
+            /**
+             * Command
+             * @default
+             */
+            command: string;
+            /** Adds */
+            adds?: string[];
+            /** Supported Zooms */
+            supported_zooms?: number[];
+            /** Rules */
+            rules?: string[];
+            /** Mcp Tools */
+            mcp_tools?: string[];
+            /** Views */
+            views?: string[];
+            /** Cli Subcommands */
+            cli_subcommands?: string[];
+            /** Stack Profiles */
+            stack_profiles?: string[];
+            /** Tier Adapters */
+            tier_adapters?: string[];
+            /** Interaction Capabilities */
+            interaction_capabilities?: string[];
+            /** Unsupported Interaction Capabilities */
+            unsupported_interaction_capabilities?: string[];
+            /** Evidence Source Kinds */
+            evidence_source_kinds?: ("source_static" | "compiled_artifact" | "runtime_capture")[];
         };
         /** PluginViewListResponse */
         PluginViewListResponse: {
@@ -4229,6 +4438,8 @@ export interface components {
             legacy_bridge: components["schemas"]["LegacyBridgeSummary"];
             /** Rulings */
             rulings?: components["schemas"]["AuditRulingRead"][];
+            /** Plugin Runs */
+            plugin_runs?: components["schemas"]["PluginRunSummary"][];
         };
         /** UiFocusExplainRead */
         UiFocusExplainRead: {
@@ -5276,6 +5487,26 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    get_plugin_inventory_api_v1_plugins_get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["PluginInventory"];
                 };
             };
         };

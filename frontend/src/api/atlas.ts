@@ -142,6 +142,9 @@ export type PluginSpecItem = components['schemas']['PluginSpecItem'] & {
 export type PluginListResponse = Omit<components['schemas']['PluginListResponse'], 'plugins'> & {
   plugins?: PluginSpecItem[];
 };
+export type PluginInventory = components['schemas']['PluginInventory'];
+export type PluginStatusItem = components['schemas']['PluginStatusItem'];
+export type PluginRunSummary = components['schemas']['PluginRunSummary'];
 export type PluginViewSummary = components['schemas']['PluginViewSummary'];
 export type PluginViewListResponse = components['schemas']['PluginViewListResponse'];
 export type PluginViewRead = components['schemas']['PluginViewRead'];
@@ -761,6 +764,8 @@ export const atlasApi = {
 
   listAdapterSlots: () => get<AdapterSlotSchema[]>('/adapters/slots'),
   listPlugins: () => get<PluginListResponse>('/adapters/plugins'),
+  /** Unified plugin inventory (#148): same model as `wythe plugins --json`. */
+  getPluginInventory: () => get<PluginInventory>('/plugins'),
   listScanViews: (targetSlug: string) =>
     get<PluginViewListResponse>(`/scans/${encodeURIComponent(targetSlug)}/views`),
   getScanView: (targetSlug: string, viewKey: string) =>

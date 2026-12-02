@@ -269,6 +269,26 @@ class AuditRulingCreate(StrictSchema):
     recorded_by: str = Field(min_length=1, max_length=64)
 
 
+PluginRunOutcome = Literal["ran", "failed", "disabled", "blocked", "on_demand"]
+
+
+class PluginRunSummary(StrictSchema):
+    """What one plugin did during a scan (#148).
+
+    `ran`: at least one scan-time hook executed. `on_demand`: loaded and enabled, but it only
+    contributes views, CLI subcommands, MCP tools or deep zoom when asked. `failed`: it was
+    expected to run and could not. `disabled` and `blocked` never ran.
+    """
+
+    name: str
+    version: str = "unknown"
+    origin: Literal["builtin", "entry_point", "local_opt_in"] | None = None
+    outcome: PluginRunOutcome
+    phases: list[str] = Field(default_factory=list)
+    finding_count: int = 0
+    note: str = ""
+
+
 class TruthAtlasReport(StrictSchema):
     snapshot_id: int | None = None
     target_slug: str
@@ -296,6 +316,7 @@ class TruthAtlasReport(StrictSchema):
     gate: GateEvaluation
     legacy_bridge: LegacyBridgeSummary
     rulings: list[AuditRulingRead] = Field(default_factory=list)
+    plugin_runs: list[PluginRunSummary] = Field(default_factory=list)
 
 
 class StackProfileRead(StrictSchema):
@@ -1025,6 +1046,78 @@ class PluginListResponse(StrictSchema):
     plugins: list[PluginSpecItem] = Field(default_factory=list)
     local_plugins_allowed: bool = False
     load_errors: list[str] = Field(default_factory=list)
+
+
+PluginState = Literal["active", "blocked", "failed", "disabled", "shadowed", "available"]
+
+
+class PluginStatusItem(StrictSchema):
+    """One plugin in the unified inventory (#148). `state` uses the same words everywhere.
+
+    `active`: installed, trusted, loaded and enabled. `disabled`: loaded but switched off by
+    configuration. `blocked`: refused by the trust check. `failed`: trusted, but loading
+    raised. `shadowed`: a same-named plugin won. `available`: a first-party plugin that is
+    not installed. `reason` and `next_step` are plain sentences for every non-active state.
+    """
+
+    name: str
+    state: PluginState
+    origin: Literal["builtin", "entry_point", "local_opt_in"] | None = None
+    kind: Literal[
+        "manipulator_augmenter",
+        "post_scan_check",
+        "stratum_inspector",
+        "stack_adapter",
+    ] | None = None
+    version: str = "unknown"
+    description: str = ""
+    distribution: str | None = None
+    trusted: bool | None = None
+    enabled_by_default: bool | None = None
+    reason: str = ""
+    next_step: str = ""
+    # A copy-pasteable shell command for the next step, when there is one.
+    command: str = ""
+    adds: list[str] = Field(default_factory=list)
+    supported_zooms: list[int] = Field(default_factory=list)
+    rules: list[str] = Field(default_factory=list)
+    mcp_tools: list[str] = Field(default_factory=list)
+    views: list[str] = Field(default_factory=list)
+    cli_subcommands: list[str] = Field(default_factory=list)
+    stack_profiles: list[str] = Field(default_factory=list)
+    tier_adapters: list[str] = Field(default_factory=list)
+    interaction_capabilities: list[str] = Field(default_factory=list)
+    unsupported_interaction_capabilities: list[str] = Field(default_factory=list)
+    evidence_source_kinds: list[EvidenceSourceKind] = Field(default_factory=list)
+
+
+class PluginStateCounts(StrictSchema):
+    active: int = 0
+    blocked: int = 0
+    failed: int = 0
+    disabled: int = 0
+    shadowed: int = 0
+    available: int = 0
+
+
+class PluginInventory(StrictSchema):
+    """Single source for `wythe plugins`, `GET /api/v1/plugins`, MCP and the GUI (#148).
+
+    `plugins` keeps its historical meaning (registered plugins: `active` or `disabled`) so
+    untrusted code never appears there; `problems` holds `blocked`, `failed` and `shadowed`
+    rows; `available` lists first-party plugins that are not installed.
+    """
+
+    wythe_version: str
+    entry_point_group: str
+    allow_local_plugins: bool = False
+    count: int = 0
+    needs_attention: int = 0
+    disabled_by_config: list[str] = Field(default_factory=list)
+    counts: PluginStateCounts = Field(default_factory=PluginStateCounts)
+    plugins: list[PluginStatusItem] = Field(default_factory=list)
+    problems: list[PluginStatusItem] = Field(default_factory=list)
+    available: list[PluginStatusItem] = Field(default_factory=list)
 
 
 class PluginViewSummary(StrictSchema):

@@ -84,6 +84,8 @@ TRANSIENT_UI_CHROME_STATES: frozenset[str] = frozenset(
         "detectSummary",
         "copiedBriefLabel",
         "paletteOpen",
+        # Plugins drawer (#148): agents read the same inventory via MCP `wythe_plugins`.
+        "pluginsOpen",
         "paletteInitialQuery",
         "isFullscreen3D",
         "stepRequest",

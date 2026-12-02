@@ -37,6 +37,7 @@
           "adapters"
         ],
         "summary": "Get Registered Plugins",
+        "description": "Deprecated alias kept for one release; use `GET /api/v1/plugins` (#148).",
         "operationId": "get_registered_plugins_api_v1_adapters_plugins_get",
         "responses": {
           "200": {
@@ -49,7 +50,8 @@
               }
             }
           }
-        }
+        },
+        "deprecated": true
       }
     },
     "/api/v1/adapters/profiles": {
@@ -115,6 +117,28 @@
               "application/json": {
                 "schema": {
                   "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/plugins": {
+      "get": {
+        "tags": [
+          "plugins"
+        ],
+        "summary": "Get Plugin Inventory",
+        "description": "Every plugin in one vocabulary: active, disabled, blocked, failed, shadowed, available.\n\nSame model as `wythe plugins --json` and the MCP `wythe_plugins` tool. Local opt-in\nplugins are never loaded by the server, so `allow_local_plugins` is always false here.",
+        "operationId": "get_plugin_inventory_api_v1_plugins_get",
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PluginInventory"
                 }
               }
             }
@@ -8641,6 +8665,72 @@
         "title": "PerturbationCaseResult",
         "description": "AC 3: Single-variable fresh-case perturbation check and missing-receipt detector."
       },
+      "PluginInventory": {
+        "properties": {
+          "wythe_version": {
+            "type": "string",
+            "title": "Wythe Version"
+          },
+          "entry_point_group": {
+            "type": "string",
+            "title": "Entry Point Group"
+          },
+          "allow_local_plugins": {
+            "type": "boolean",
+            "title": "Allow Local Plugins",
+            "default": false
+          },
+          "count": {
+            "type": "integer",
+            "title": "Count",
+            "default": 0
+          },
+          "needs_attention": {
+            "type": "integer",
+            "title": "Needs Attention",
+            "default": 0
+          },
+          "disabled_by_config": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array",
+            "title": "Disabled By Config"
+          },
+          "counts": {
+            "$ref": "#/components/schemas/PluginStateCounts"
+          },
+          "plugins": {
+            "items": {
+              "$ref": "#/components/schemas/PluginStatusItem"
+            },
+            "type": "array",
+            "title": "Plugins"
+          },
+          "problems": {
+            "items": {
+              "$ref": "#/components/schemas/PluginStatusItem"
+            },
+            "type": "array",
+            "title": "Problems"
+          },
+          "available": {
+            "items": {
+              "$ref": "#/components/schemas/PluginStatusItem"
+            },
+            "type": "array",
+            "title": "Available"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "wythe_version",
+          "entry_point_group"
+        ],
+        "title": "PluginInventory",
+        "description": "Single source for `wythe plugins`, `GET /api/v1/plugins`, MCP and the GUI (#148).\n\n`plugins` keeps its historical meaning (registered plugins: `active` or `disabled`) so\nuntrusted code never appears there; `problems` holds `blocked`, `failed` and `shadowed`\nrows; `available` lists first-party plugins that are not installed."
+      },
       "PluginListResponse": {
         "properties": {
           "plugins": {
@@ -8666,6 +8756,71 @@
         "additionalProperties": false,
         "type": "object",
         "title": "PluginListResponse"
+      },
+      "PluginRunSummary": {
+        "properties": {
+          "name": {
+            "type": "string",
+            "title": "Name"
+          },
+          "version": {
+            "type": "string",
+            "title": "Version",
+            "default": "unknown"
+          },
+          "origin": {
+            "anyOf": [
+              {
+                "type": "string",
+                "enum": [
+                  "builtin",
+                  "entry_point",
+                  "local_opt_in"
+                ]
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Origin"
+          },
+          "outcome": {
+            "type": "string",
+            "enum": [
+              "ran",
+              "failed",
+              "disabled",
+              "blocked",
+              "on_demand"
+            ],
+            "title": "Outcome"
+          },
+          "phases": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array",
+            "title": "Phases"
+          },
+          "finding_count": {
+            "type": "integer",
+            "title": "Finding Count",
+            "default": 0
+          },
+          "note": {
+            "type": "string",
+            "title": "Note",
+            "default": ""
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "name",
+          "outcome"
+        ],
+        "title": "PluginRunSummary",
+        "description": "What one plugin did during a scan (#148).\n\n`ran`: at least one scan-time hook executed. `on_demand`: loaded and enabled, but it only\ncontributes views, CLI subcommands, MCP tools or deep zoom when asked. `failed`: it was\nexpected to run and could not. `disabled` and `blocked` never ran."
       },
       "PluginSpecItem": {
         "properties": {
@@ -8806,6 +8961,244 @@
           "origin"
         ],
         "title": "PluginSpecItem"
+      },
+      "PluginStateCounts": {
+        "properties": {
+          "active": {
+            "type": "integer",
+            "title": "Active",
+            "default": 0
+          },
+          "blocked": {
+            "type": "integer",
+            "title": "Blocked",
+            "default": 0
+          },
+          "failed": {
+            "type": "integer",
+            "title": "Failed",
+            "default": 0
+          },
+          "disabled": {
+            "type": "integer",
+            "title": "Disabled",
+            "default": 0
+          },
+          "shadowed": {
+            "type": "integer",
+            "title": "Shadowed",
+            "default": 0
+          },
+          "available": {
+            "type": "integer",
+            "title": "Available",
+            "default": 0
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "title": "PluginStateCounts"
+      },
+      "PluginStatusItem": {
+        "properties": {
+          "name": {
+            "type": "string",
+            "title": "Name"
+          },
+          "state": {
+            "type": "string",
+            "enum": [
+              "active",
+              "blocked",
+              "failed",
+              "disabled",
+              "shadowed",
+              "available"
+            ],
+            "title": "State"
+          },
+          "origin": {
+            "anyOf": [
+              {
+                "type": "string",
+                "enum": [
+                  "builtin",
+                  "entry_point",
+                  "local_opt_in"
+                ]
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Origin"
+          },
+          "kind": {
+            "anyOf": [
+              {
+                "type": "string",
+                "enum": [
+                  "manipulator_augmenter",
+                  "post_scan_check",
+                  "stratum_inspector",
+                  "stack_adapter"
+                ]
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Kind"
+          },
+          "version": {
+            "type": "string",
+            "title": "Version",
+            "default": "unknown"
+          },
+          "description": {
+            "type": "string",
+            "title": "Description",
+            "default": ""
+          },
+          "distribution": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Distribution"
+          },
+          "trusted": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Trusted"
+          },
+          "enabled_by_default": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Enabled By Default"
+          },
+          "reason": {
+            "type": "string",
+            "title": "Reason",
+            "default": ""
+          },
+          "next_step": {
+            "type": "string",
+            "title": "Next Step",
+            "default": ""
+          },
+          "command": {
+            "type": "string",
+            "title": "Command",
+            "default": ""
+          },
+          "adds": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array",
+            "title": "Adds"
+          },
+          "supported_zooms": {
+            "items": {
+              "type": "integer"
+            },
+            "type": "array",
+            "title": "Supported Zooms"
+          },
+          "rules": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array",
+            "title": "Rules"
+          },
+          "mcp_tools": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array",
+            "title": "Mcp Tools"
+          },
+          "views": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array",
+            "title": "Views"
+          },
+          "cli_subcommands": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array",
+            "title": "Cli Subcommands"
+          },
+          "stack_profiles": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array",
+            "title": "Stack Profiles"
+          },
+          "tier_adapters": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array",
+            "title": "Tier Adapters"
+          },
+          "interaction_capabilities": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array",
+            "title": "Interaction Capabilities"
+          },
+          "unsupported_interaction_capabilities": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array",
+            "title": "Unsupported Interaction Capabilities"
+          },
+          "evidence_source_kinds": {
+            "items": {
+              "type": "string",
+              "enum": [
+                "source_static",
+                "compiled_artifact",
+                "runtime_capture"
+              ]
+            },
+            "type": "array",
+            "title": "Evidence Source Kinds"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "name",
+          "state"
+        ],
+        "title": "PluginStatusItem",
+        "description": "One plugin in the unified inventory (#148). `state` uses the same words everywhere.\n\n`active`: installed, trusted, loaded and enabled. `disabled`: loaded but switched off by\nconfiguration. `blocked`: refused by the trust check. `failed`: trusted, but loading\nraised. `shadowed`: a same-named plugin won. `available`: a first-party plugin that is\nnot installed. `reason` and `next_step` are plain sentences for every non-active state."
       },
       "PluginViewListResponse": {
         "properties": {
@@ -11941,6 +12334,13 @@
             },
             "type": "array",
             "title": "Rulings"
+          },
+          "plugin_runs": {
+            "items": {
+              "$ref": "#/components/schemas/PluginRunSummary"
+            },
+            "type": "array",
+            "title": "Plugin Runs"
           }
         },
         "additionalProperties": false,

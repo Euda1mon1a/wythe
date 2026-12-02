@@ -14,6 +14,7 @@ try {
       join(output, 'src/lib/__tests__/wytheCameraChoreography.test.js'),
       join(output, 'src/lib/__tests__/wytheBrowserAi.test.js'),
       join(output, 'src/lib/__tests__/wytheHubMap.test.js'),
+      join(output, 'src/lib/__tests__/wythePlugins.test.js'),
     ],
     {
       stdio: 'inherit',
