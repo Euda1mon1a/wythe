@@ -21,16 +21,17 @@ already ran; the plugin groups and labels that lineage.
 
 ## Install
 
+Like the other plugins under `plugins/`, this one is not published to PyPI. Install it from a
+checkout of the Wythe repository:
+
 ```sh
-uv tool install --with wythe-plugin-hub-topology 'wythe[treesitter]'
-# or, from a checkout of the Wythe repository:
-uv tool install --with ./plugins/wythe-plugin-hub-topology 'wythe[treesitter]'
+uv tool install --with ./plugins/wythe-plugin-hub-topology 'wythe[treesitter]>=0.2.10'
 ```
 
 Restart `wythe serve`, then open the **Hub & Surface Map** tab (`5`).
 
-The plugin needs the core `PluginViewSpec` hook and `GET /api/v1/scans/{slug}/views/{key}`,
-which ship in the first Wythe release after 0.2.9.
+The plugin needs Wythe 0.2.10 or later, which adds the core `PluginViewSpec` hook and
+`GET /api/v1/scans/{slug}/views/{key}`.
 
 ## What it exposes
 

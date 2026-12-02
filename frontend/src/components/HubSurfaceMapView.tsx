@@ -136,11 +136,12 @@ export function HubSurfaceMapView(props: HubSurfaceMapViewProps) {
       <section aria-labelledby="hub-map-missing" className="space-y-2 border border-slate-800 bg-slate-950 p-5 font-mono text-xs text-slate-300">
         <h2 id="hub-map-missing" className="text-sm font-semibold text-slate-100">Hub &amp; Surface Map needs a plugin</h2>
         <p>
-          This view comes from <code className="text-teal-300">wythe-plugin-hub-topology</code>. Install it in the same
-          environment as Wythe, then restart <code>wythe serve</code>:
+          This view comes from <code className="text-teal-300">wythe-plugin-hub-topology</code>, which ships in the
+          Wythe repository under <code>plugins/</code>. From a checkout, install it in the same environment as Wythe,
+          then restart <code>wythe serve</code>:
         </p>
         <pre className="overflow-x-auto border border-slate-800 bg-slate-900 p-2 text-slate-200">
-          uv tool install --with wythe-plugin-hub-topology &apos;wythe[treesitter]&apos;
+          uv tool install --with ./plugins/wythe-plugin-hub-topology &apos;wythe[treesitter]&gt;=0.2.10&apos;
         </pre>
         <p>Hubs come from Next.js / React route roots and feature folders, or from an optional <code>.wythe/hubs.yaml</code>.</p>
       </section>
