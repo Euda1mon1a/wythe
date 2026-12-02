@@ -43,6 +43,7 @@ import {
 } from '@/api/atlas';
 import { AccessibleIndexView } from '@/components/AccessibleIndexView';
 import { AskWytheDrawer } from '@/components/AskWytheDrawer';
+import { PluginSummaryPill, PluginsDrawer } from '@/components/PluginsPanel';
 import { CommandPalette } from '@/components/CommandPalette';
 import { GateAndRulesView } from '@/components/GateAndRulesView';
 import { InvestigationSessionBar } from '@/components/InvestigationCollabControls';
@@ -68,6 +69,7 @@ import {
   useSyncUiFocus,
   useTargets,
   useTargetScan,
+  usePluginInventory,
   useTriggerScan,
   useViewportState,
   useVocabularies,
@@ -267,6 +269,8 @@ export default function WytheWorkspacePage() {
   const [whatsThisExplanation, setWhatsThisExplanation] = useState<UiFocusExplainRead | null>(null);
   const [whatsThisImageCopied, setWhatsThisImageCopied] = useState(false);
   const [askDrawerOpen, setAskDrawerOpen] = useState(false);
+  const [pluginsOpen, setPluginsOpen] = useState(false);
+  const pluginInventory = usePluginInventory();
   const [workingSetIds, setWorkingSetIds] = useState<Set<string>>(() => new Set());
   const [workingSetActive, setWorkingSetActive] = useState(false);
   const [compactVisible, setCompactVisible] = useState(false);
@@ -2376,6 +2380,12 @@ export default function WytheWorkspacePage() {
     liveViewportDigest?.inFrustumCount,
   ]);
 
+  const openPluginsDrawer = useCallback(() => {
+    setAskDrawerOpen(false);
+    setPaletteOpen(false);
+    setPluginsOpen(true);
+  }, []);
+
   const openAskWytheDrawer = useCallback(
     (prefill?: string) => {
       if (typeof prefill === 'string') setAskPrefillQuestion(prefill);
@@ -3070,6 +3080,14 @@ export default function WytheWorkspacePage() {
         run: closeAnd(() => openAskWytheDrawer()),
       },
       {
+        id: 'open-plugins',
+        group: 'LLM, CI & Governance',
+        label: 'Plugins: installed, blocked, disabled and available',
+        subtitle: 'Same list as `wythe plugins`, with what each plugin did in this scan',
+        keywords: 'plugins extensions blocked disabled installed available hub topology',
+        run: closeAnd(() => openPluginsDrawer()),
+      },
+      {
         id: 'whats-this-bridge',
         group: 'LLM, CI & Governance',
         label: "What's This? — Sync Live 3D X-Ray & Annotated Vision Card",
@@ -3547,6 +3565,11 @@ export default function WytheWorkspacePage() {
 
           {/* Observation Receipt & Gate Status */}
           <div className="flex flex-wrap items-center gap-3 font-mono text-xs">
+            <PluginSummaryPill
+              inventory={pluginInventory.data}
+              isLoading={pluginInventory.isLoading}
+              onOpen={openPluginsDrawer}
+            />
             <WytheAppearanceControl
               appearance={wytheTheme.appearance}
               preset={wytheTheme.preset}
@@ -4322,6 +4345,7 @@ export default function WytheWorkspacePage() {
                       <div className="fixed bottom-16 right-4 top-24 z-[46] w-96 max-w-[calc(100vw-2rem)] overflow-y-auto border border-slate-700 bg-slate-950/95 shadow-2xl backdrop-blur">
                         <NodeInspector
                           activeSlug={activeSlug}
+                          onOpenPlugins={openPluginsDrawer}
                           node={selectedNode}
                           allNodesById={nodesById}
                           edges={report.edges}
@@ -4359,6 +4383,7 @@ export default function WytheWorkspacePage() {
                     onSelectNode={setSelectedNodeId}
                     onSelectFinding={setSelectedFindingId}
                     onOpenLineageIn3d={handleOpenHubLineageIn3d}
+                    onOpenPlugins={openPluginsDrawer}
                   />
                 )}
 
@@ -4383,6 +4408,7 @@ export default function WytheWorkspacePage() {
                     rules={rules}
                     vocabularies={vocabularies}
                     onSelectNode={setSelectedNodeId}
+                    onOpenPlugins={openPluginsDrawer}
                   />
                 )}
 
@@ -4431,6 +4457,7 @@ export default function WytheWorkspacePage() {
         <div className="lg:col-span-3">
           <NodeInspector
             activeSlug={activeSlug}
+            onOpenPlugins={openPluginsDrawer}
             node={selectedNode}
             allNodesById={nodesById}
             edges={report?.edges ?? []}
@@ -4465,6 +4492,16 @@ export default function WytheWorkspacePage() {
         imageCopiedToClipboard={whatsThisImageCopied}
         onAskAi={(prefill) => openAskWytheDrawer(prefill)}
         onClose={() => setWhatsThisOpen(false)}
+      />
+
+      <PluginsDrawer
+        open={pluginsOpen}
+        onClose={() => setPluginsOpen(false)}
+        inventory={pluginInventory.data}
+        isLoading={pluginInventory.isLoading}
+        error={pluginInventory.error}
+        pluginRuns={report?.plugin_runs}
+        targetSlug={activeSlug}
       />
 
       <AskWytheDrawer

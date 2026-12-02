@@ -29,6 +29,7 @@ import {
 
 interface NodeInspectorProps {
   activeSlug: string;
+  onOpenPlugins?: () => void;
   node: AtlasNode | null;
   allNodesById: Map<string, AtlasNode>;
   edges: AtlasEdge[];
@@ -97,6 +98,7 @@ function policyConsumptionBadge(state: PolicyFieldConsumption['state']): {
 
 export function NodeInspector({
   activeSlug,
+  onOpenPlugins,
   node,
   allNodesById,
   edges,
@@ -694,10 +696,22 @@ export function NodeInspector({
               runtime/stdlib thunks folded
             </div>
             <div className="text-[10px] text-slate-400">
-              Active plugins:{' '}
+              Deep-zoom plugins that ran:{' '}
               {activePlugins.length > 0
                 ? activePlugins.join(', ')
-                : 'none installed (core Zoom-1 only)'}
+                : 'none (core Zoom-1 only)'}
+              {onOpenPlugins ? (
+                <>
+                  {' · '}
+                  <button
+                    type="button"
+                    onClick={onOpenPlugins}
+                    className="text-teal-300 underline decoration-dotted hover:text-teal-200 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-teal-400"
+                  >
+                    plugin list
+                  </button>
+                </>
+              ) : null}
             </div>
             {summaryBadges.length > 0 && (
               <div className="flex flex-wrap gap-1 text-[10px]">

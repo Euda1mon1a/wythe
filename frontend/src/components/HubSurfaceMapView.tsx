@@ -2,7 +2,8 @@
 
 import { useCallback, useEffect, useMemo, useRef, useState, type KeyboardEvent } from 'react';
 import type { BoundaryFinding, TruthAtlasReport } from '@/api/atlas';
-import { useScanView, useScanViews } from '@/hooks/useAtlas';
+import { usePluginInventory, useScanView, useScanViews } from '@/hooks/useAtlas';
+import { viewPluginGuidance } from '@/lib/wythePlugins';
 import {
   HUB_MAP_COLUMNS,
   HUB_TOPOLOGY_VIEW_KEY,
@@ -32,11 +33,13 @@ export interface HubSurfaceMapViewProps {
   onSelectNode: (id: string | null) => void;
   onSelectFinding: (id: string | null) => void;
   onOpenLineageIn3d: (nodeIds: string[], selectedNodeId: string | null) => void;
+  onOpenPlugins?: () => void;
 }
 
 export function HubSurfaceMapView(props: HubSurfaceMapViewProps) {
   const { activeSlug, report, hubFocusId, onHubFocusChange, onSelectNode } = props;
   const views = useScanViews(activeSlug);
+  const pluginInventory = usePluginInventory();
   const available = Boolean(views.data?.views?.some((v) => v.key === HUB_TOPOLOGY_VIEW_KEY));
   const view = useScanView(activeSlug, HUB_TOPOLOGY_VIEW_KEY, report.content_digest, available);
   const parsed = useMemo(() => (view.data ? parseHubTopology(view.data.payload) : null), [view.data]);
@@ -132,18 +135,29 @@ export function HubSurfaceMapView(props: HubSurfaceMapViewProps) {
 
   if (views.isLoading) return <p className="font-mono text-xs text-slate-300">Checking installed plugin views…</p>;
   if (!available) {
+    // Explain the plugin's real state (#148): never "install it" when it is installed but blocked.
+    const guidance = viewPluginGuidance(pluginInventory.data, HUB_TOPOLOGY_VIEW_KEY, 'Hub & Surface Map');
+    const warn = guidance.state === 'blocked' || guidance.state === 'failed';
     return (
-      <section aria-labelledby="hub-map-missing" className="space-y-2 border border-slate-800 bg-slate-950 p-5 font-mono text-xs text-slate-300">
-        <h2 id="hub-map-missing" className="text-sm font-semibold text-slate-100">Hub &amp; Surface Map needs a plugin</h2>
-        <p>
-          This view comes from <code className="text-teal-300">wythe-plugin-hub-topology</code>, which ships in the
-          Wythe repository under <code>plugins/</code>. From a checkout, install it in the same environment as Wythe,
-          then restart <code>wythe serve</code>:
-        </p>
-        <pre className="overflow-x-auto border border-slate-800 bg-slate-900 p-2 text-slate-200">
-          uv tool install --with ./plugins/wythe-plugin-hub-topology &apos;wythe[treesitter]&gt;=0.2.10&apos;
-        </pre>
+      <section
+        aria-labelledby="hub-map-missing"
+        className={`space-y-2 border p-5 font-mono text-xs text-slate-300 ${warn ? 'border-amber-500/50 bg-amber-950/20' : 'border-slate-800 bg-slate-950'}`}
+      >
+        <h2 id="hub-map-missing" className="text-sm font-semibold text-slate-100">{guidance.title}</h2>
+        <p>{guidance.body}</p>
+        {guidance.command ? (
+          <pre className="overflow-x-auto border border-slate-800 bg-slate-900 p-2 text-slate-200">{guidance.command}</pre>
+        ) : null}
         <p>Hubs come from Next.js / React route roots and feature folders, or from an optional <code>.wythe/hubs.yaml</code>.</p>
+        {props.onOpenPlugins ? (
+          <button
+            type="button"
+            onClick={props.onOpenPlugins}
+            className="min-h-6 border border-slate-700 bg-slate-900 px-2 py-0.5 text-slate-200 hover:border-teal-400 hover:text-teal-200 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-teal-400"
+          >
+            Open plugin list
+          </button>
+        ) : null}
       </section>
     );
   }

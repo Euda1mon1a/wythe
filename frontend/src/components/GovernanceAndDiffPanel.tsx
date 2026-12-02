@@ -3,13 +3,14 @@
 import { useEffect, useMemo, useState, type FormEvent } from 'react';
 import { Boxes, Download, FileJson, GitCompare, History, Plus, Tag, Upload } from 'lucide-react';
 import type { PolicyVocabularyRead } from '@/api/atlas';
+import { pluginSummaryLabel } from '@/lib/wythePlugins';
 import {
   useCompareSnapshots,
   useCreateVocabulary,
   useDownloadOpenLineage,
   useDownloadSarif,
   useGovernanceBundle,
-  usePlugins,
+  usePluginInventory,
   useScanDiff,
   useScanHistory,
   useSyncGovernanceBundle,
@@ -20,12 +21,14 @@ interface GovernanceAndDiffPanelProps {
   activeSlug: string;
   vocabularies: PolicyVocabularyRead[];
   onSelectNode: (nodeId: string) => void;
+  onOpenPlugins?: () => void;
 }
 
 export function GovernanceAndDiffPanel({
   activeSlug,
   vocabularies,
   onSelectNode,
+  onOpenPlugins,
 }: GovernanceAndDiffPanelProps) {
   const [baseRef, setBaseRef] = useState('HEAD~1');
   const [committedBaseRef, setCommittedBaseRef] = useState('');
@@ -72,7 +75,8 @@ export function GovernanceAndDiffPanel({
     refetch: refetchDiff,
   } = useScanDiff(activeSlug, committedBaseRef);
   const { data: bundle } = useGovernanceBundle(activeSlug);
-  const { data: pluginManifest } = usePlugins();
+  const { data: pluginInventory } = usePluginInventory();
+  const pluginSummary = pluginInventory ? pluginSummaryLabel(pluginInventory) : null;
   const syncBundle = useSyncGovernanceBundle(activeSlug);
   const downloadSarif = useDownloadSarif(activeSlug);
   const downloadOpenLineage = useDownloadOpenLineage(activeSlug);
@@ -472,35 +476,23 @@ export function GovernanceAndDiffPanel({
           ))}
         </div>
 
-        {/* Registered Companion Plugins Status */}
-        <div className="space-y-2 border-t border-slate-800/80 pt-3">
-          <div className="flex flex-wrap items-center justify-between gap-2 font-mono text-[11px]">
-            <span className="flex items-center gap-1.5 font-semibold text-slate-200">
-              <Boxes className="h-3.5 w-3.5 text-sky-400" />
-              Companion Plugins ({pluginManifest?.plugins?.length ?? 0} registered)
+        {/* Plugin status lives in the Plugins drawer (#148); this is a pointer to it. */}
+        <div className="flex flex-wrap items-center justify-between gap-2 border-t border-slate-800/80 pt-3 font-mono text-[11px]">
+          <span className="flex items-center gap-1.5 font-semibold text-slate-200">
+            <Boxes className="h-3.5 w-3.5 text-sky-400" aria-hidden="true" />
+            Plugins:{' '}
+            <span className={pluginSummary?.attention ? 'text-amber-300' : 'text-teal-300'}>
+              {pluginSummary?.text ?? 'checking…'}
             </span>
-            <span className="border border-teal-500/30 bg-teal-500/10 px-1.5 py-0.5 text-[10px] text-teal-300">
-              local_plugins_allowed: {String(pluginManifest?.local_plugins_allowed ?? false)}
-            </span>
-          </div>
-          <div className="flex flex-wrap gap-1.5 font-mono text-[11px]">
-            {(pluginManifest?.plugins ?? []).map((plug) => (
-              <div
-                key={plug.name}
-                title={plug.description || plug.source}
-                className="flex items-center gap-1.5 border border-slate-800 bg-slate-950 px-2 py-1 text-slate-200"
-              >
-                <span className="font-semibold text-sky-300">{plug.name}</span>
-                <span className="text-[10px] text-slate-400">
-                  [{plug.origin} · {plug.tier} · v{plug.version ?? 'unknown'}]
-                </span>
-              </div>
-            ))}
-          </div>
-          {(pluginManifest?.load_errors?.length ?? 0) > 0 && (
-            <div className="border border-amber-500/35 bg-amber-950/20 p-2 font-mono text-[11px] text-amber-200">
-              Isolated plugin load errors: {(pluginManifest?.load_errors ?? []).join('; ')}
-            </div>
+          </span>
+          {onOpenPlugins && (
+            <button
+              type="button"
+              onClick={onOpenPlugins}
+              className="min-h-6 border border-slate-700 bg-slate-900 px-2 py-0.5 text-slate-200 hover:border-teal-400 hover:text-teal-200 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-teal-400"
+            >
+              Open plugin list
+            </button>
           )}
         </div>
       </div>
