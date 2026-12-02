@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import importlib.metadata
 import re
+import unicodedata
 from collections.abc import Iterable, Sequence
 from pathlib import Path
 
@@ -70,12 +71,25 @@ def describe_adds(spec: WythePluginSpec) -> list[str]:
 # Names, versions and reasons of plugins that were NOT loaded come from package metadata that
 # may be planted by the scanned repository. Never build a shell command from them, and strip
 # terminal control characters and Markdown backticks before display (#148 review).
-_UNTRUSTED_TEXT_RE = re.compile(r"[\x00-\x1f\x7f-\x9f`]")
+# Control (Cc), format incl. bidi overrides (Cf), separators (Zl, Zp), surrogates and
+# private-use characters can disguise text in terminals, Markdown and the GUI.
+_UNSAFE_CATEGORIES = frozenset({"Cc", "Cf", "Cs", "Co", "Zl", "Zp"})
+_MARKDOWN_SPECIAL_RE = re.compile(r"([\\*_\[\]<>()#|!~])")
 _PLAIN_PACKAGE_NAME_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$")
 
 
 def _clean(text: str | None, limit: int = 600) -> str:
-    return _UNTRUSTED_TEXT_RE.sub("", text or "")[:limit]
+    kept = (
+        ch
+        for ch in (text or "")
+        if ch != "`" and unicodedata.category(ch) not in _UNSAFE_CATEGORIES
+    )
+    return "".join(kept)[:limit]
+
+
+def _md_escape(text: str) -> str:
+    """Escape Markdown so untrusted text cannot become links, images or emphasis in MCP output."""
+    return _MARKDOWN_SPECIAL_RE.sub(r"\\\1", text)
 
 
 def _disable_hint(name: str, verb: str) -> str:
@@ -346,7 +360,7 @@ def render_plugin_inventory_markdown(inv: PluginInventory) -> str:
                 if i.state != "active" and i.next_step:
                     lines.append(f"  - Next: {i.next_step}")
             else:
-                lines.append(f"- `{i.name}` **{i.state}**: {i.reason}")
+                lines.append(f"- `{i.name}` **{i.state}**: {_md_escape(i.reason)}")
                 lines.append(f"  - Next: {i.next_step}")
                 if i.command:
                     lines.append(f"  - Command: `{i.command}`")
