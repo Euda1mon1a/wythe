@@ -202,7 +202,7 @@ When an engineer or CI job runs `wythe scan /path/to/untrusted-checkout`, scanni
 `backend/app/adapters/plugin_registry.py` enforces three explicit discovery lanes:
 1. **Built-in first-party plugins (`origin="builtin"`)**: `tach-boundaries` and `container-sources` ship inside Wythe, run deterministically across stack profiles, and act as zero-noise no-ops when `tach.toml`, `Dockerfile`, Compose, or Kubernetes manifests are absent.
 2. **Installed Python package entry points (`origin="entry_point"`)**: Third-party or organization plugins installed into **Wythe's own Python environment** are discovered via `importlib.metadata.entry_points(group="wythe.plugins")` (mirroring `importlinter.contracts` in `import-linter`).
-3. **Explicit local module paths (`origin="local_opt_in"`)**: Arbitrary Python module paths are refused unless the operator explicitly passes `--allow-local-plugins` alongside `--plugin MODULE` on the CLI (`allow_local_plugins=True`). HTTP (`GET /api/v1/adapters/plugins`, where `local_plugins_allowed` is permanently `false`) and MCP (`wythe_plugins`) never enable local repository plugin code.
+3. **Explicit local module paths (`origin="local_opt_in"`)**: Arbitrary Python module paths are refused unless the operator explicitly passes `--allow-local-plugins` alongside `--plugin MODULE` on the CLI (`allow_local_plugins=True`). HTTP (`GET /api/v1/plugins`, where `allow_local_plugins` is permanently `false`; the deprecated `GET /api/v1/adapters/plugins` alias reports `local_plugins_allowed=false`) and MCP (`wythe_plugins`) never enable local repository plugin code.
 
 ### Plugin Protocols, Fault Isolation & CLI / HTTP / MCP Inspection
 
@@ -299,7 +299,7 @@ ship as separate optional `wythe.plugins` packages:
   heap redaction. Every plugin descriptor also advertises explicit
   `interaction_capabilities` and `evidence_source_kinds`
   (`source_static`, `compiled_artifact`, `runtime_capture`) via
-  `wythe plugins --json` and `GET /api/v1/adapters/plugins`.
+  `wythe plugins --json` and `GET /api/v1/plugins`.
 - **`wythe-plugin-agent-discordance`** (`DISC-001`, `DISC-002`):
   Read-only cross-channel agent continuity and cross-agent isolation
   companion (`--discordance-bundle`, MCP `wythe_agent_discordance`)
@@ -319,14 +319,22 @@ Register an environment plugin in your companion package's `pyproject.toml`:
 acme-boundaries = "acme_wythe_plugin:PLUGIN_SPEC"
 ```
 
-Inspect active built-in and entry-point plugins across CLI, HTTP, MCP, or the Governance UI:
+Inspect plugin status across CLI, HTTP, MCP, or the viewer's **Plugins** drawer. All four read
+one inventory (#148) with the states `active`, `blocked`, `failed`, `disabled`, `shadowed` and
+`available`, each non-active row carrying a plain reason and next step:
 
 ```bash
-wythe plugins
-wythe plugins --json
-curl -s http://127.0.0.1:8780/api/v1/adapters/plugins
+wythe plugins                  # grouped by state; --all adds install commands
+wythe plugins --json           # same model as GET /api/v1/plugins
+wythe plugins --check          # exit 1 when a plugin is blocked or failed
+wythe plugins /path/to/repo    # as a scan of that repository would load them
+curl -s http://127.0.0.1:8780/api/v1/plugins
 # MCP tool: wythe_plugins
 ```
+
+A plugin blocked by the trust check is never imported. If it was expected to run, the scan's
+coverage is incomplete and `wythe gate` returns `INCOMPLETE`; switch it off with
+`WYTHE_DISABLED_PLUGINS=name` or `--disable-plugin name` to accept the gap.
 
 ---
 

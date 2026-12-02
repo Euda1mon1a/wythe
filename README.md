@@ -166,8 +166,13 @@ wythe diff /path/to/repo --base origin/main --sarif diff.sarif.json
 wythe export-config /path/to/repo
 wythe gate --sync-config /path/to/repo
 
-# Inspect trusted built-in / entry-point plugins & export OpenLineage static JSON
-wythe plugins --json
+# Plugin status: active, blocked (with the reason and fix), disabled, available to install
+wythe plugins                       # add --all for install commands, --json for the full inventory
+wythe plugins --check               # exit 1 if any installed plugin is blocked or failed (CI, upgrades)
+wythe plugins /path/to/repo         # as a scan of that repo would load them
+WYTHE_DISABLED_PLUGINS=wiretap wythe gate --strict /path/to/repo   # or --disable-plugin wiretap
+
+# Export OpenLineage static JSON
 wythe export-openlineage /path/to/repo --profile auto --out openlineage.json
 
 # Correlate blueprint findings with read-only post-build Syft SBOM & Trivy JSON/SARIF artifacts
@@ -213,7 +218,7 @@ Full JSON scans on large repositories span megabytes; Wythe exposes five zero-co
    - **Chrome Built-In (`chrome`)**: Client-side browser `LanguageModel` (Gemini Nano via Prompt API, including 1-click download and multimodal WebGL `<canvas>` vision when enabled).
    - **Local OpenAI `/v1` (`local`)**: Auto-probes browser-host & server loopback `/v1/models` & `/v1/chat/completions` (`:8080`/`:8084`/`:8083` MLX, `:11434` Ollama, `:1234` LM Studio) without triggering weight reloads.
 2. **Streamable HTTP MCP (`POST /api/v1/mcp` & `GET /api/v1/mcp`) + Stdio MCP (`wythe mcp`)** — Connect local or remote Tailnet coding agents (`http://<host>:8780/api/v1/mcp`) with zero local install.
-3. **OpenAPI 3.1 (`/openapi.json`, `/api/v1/adapters/plugins`, `/api/v1/scans/{slug}/openlineage`) + Remote CLI (`wythe focus --remote <url>`)** — Universal HTTP tool/Actions compatibility, read-only plugin and OpenLineage JSON endpoints, plus cross-host CLI X-Ray inspection.
+3. **OpenAPI 3.1 (`/openapi.json`, `/api/v1/plugins`, `/api/v1/scans/{slug}/openlineage`) + Remote CLI (`wythe focus --remote <url>`)** — Universal HTTP tool/Actions compatibility, read-only plugin and OpenLineage JSON endpoints, plus cross-host CLI X-Ray inspection.
 4. **In-Tab WebMCP (`navigator.modelContext` & `window.wythe`)** — Exposes `whatIsThis()`, `getLineageCone(query)`, `selectNode(nodeId)`, and `ask(question)` directly to browser agents and extensions.
 5. **Token-Budgeted `llms.txt` & Lineage Cone Slicer** — Deterministic ~2,000-token repo maps and ~300-token 3-tier cones.
 

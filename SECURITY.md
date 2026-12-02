@@ -98,8 +98,15 @@ for complete specifications and exit codes.
   `importlib.metadata.entry_points(group="wythe.plugins")`.
 - **CLI-only explicit opt-in:** Loading an arbitrary local module requires
   passing `--allow-local-plugins` alongside `--plugin MODULE` on the CLI; it is
-  never enabled over HTTP (`/api/v1/adapters/plugins`) or MCP
-  (`wythe_plugins`).
+  never enabled over HTTP (`/api/v1/plugins`, or its deprecated alias
+  `/api/v1/adapters/plugins`) or MCP (`wythe_plugins`).
+- **Blocked plugins are visible and fail closed:** An installed plugin that the
+  trust check refuses (outside trusted site-packages, or installed inside the
+  scanned repository) is never imported. It is listed as `blocked`, with the
+  reason, by `wythe plugins`, `/api/v1/plugins`, MCP and the viewer. If it was
+  expected to run, the scan's coverage is incomplete and `wythe gate` returns
+  `INCOMPLETE` rather than passing without it. Operators accept the gap
+  explicitly with `WYTHE_DISABLED_PLUGINS` or `--disable-plugin`.
 - **Zoom-1 invariance & fault-isolated `StratumPlugin` expansion:**
   `Zoom 1` remains the invariant default across `wythe scan`,
   `wythe gate`, HTTP, MCP, and initial WebGL load. Optional
@@ -233,7 +240,7 @@ for complete specifications and exit codes.
   with loopback CORS defaults (`http://127.0.0.1:3780,http://localhost:3780`).
 - **Local path & source access by design:** Endpoints including
   `/api/v1/targets`, `/api/v1/scans`, `/api/v1/scans/{slug}/source`,
-  `/api/v1/scans/{slug}/openlineage`, and `/api/v1/adapters/plugins` register
+  `/api/v1/scans/{slug}/openlineage`, `/api/v1/plugins` and `/api/v1/adapters/plugins` register
   local repository paths, execute scans, export static lineage metadata, and
   read bounded local source excerpts (blocking `.git`, `secrets`/`.secrets`,
   `node_modules`, `.env*`, and key/DB extensions).
