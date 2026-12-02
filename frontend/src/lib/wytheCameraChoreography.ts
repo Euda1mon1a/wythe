@@ -386,6 +386,7 @@ export interface NormalizedTimelineItem {
   flatten2d?: boolean | null;
   groupBy?: ViewportGroupByChoice | null;
   activeTab?: ViewportTabChoice | null;
+  hubFocusId?: string | null;
   openDrawer?: boolean | null;
   resetFilters?: boolean;
   zWytheSlice: ZWytheSliceChoice | null;
@@ -454,6 +455,7 @@ export function isPureDrawerRefreshCommand(
     cmd.flatten_2d == null &&
     cmd.group_by == null &&
     cmd.active_tab == null &&
+    cmd.hub_focus_id == null &&
     (cmd.zoom_stratum == null || cmd.zoom_stratum === 1) &&
     (cmd.framing_preset == null || cmd.framing_preset === 'iso_overview') &&
     !cmd.caption
@@ -621,6 +623,7 @@ export function normalizeViewportTimeline(
       flatten2d: kf.flatten_2d ?? cmd.flatten_2d ?? null,
       groupBy: kf.group_by ?? cmd.group_by ?? null,
       activeTab: kf.active_tab ?? cmd.active_tab ?? null,
+      hubFocusId: kf.hub_focus_id ?? cmd.hub_focus_id ?? null,
       openDrawer: kf.open_drawer ?? cmd.open_drawer ?? null,
       resetFilters: Boolean(kf.reset_filters ?? cmd.reset_filters),
       zWytheSlice: kf.z_wythe_slice ?? cmd.z_wythe_slice ?? null,
@@ -664,6 +667,7 @@ export function normalizeViewportTimeline(
       flatten2d: cmd.flatten_2d ?? null,
       groupBy: cmd.group_by ?? null,
       activeTab: cmd.active_tab ?? null,
+      hubFocusId: cmd.hub_focus_id ?? null,
       openDrawer: cmd.open_drawer ?? null,
       resetFilters: Boolean(cmd.reset_filters),
       zWytheSlice: cmd.z_wythe_slice ?? null,
@@ -933,6 +937,8 @@ const VALID_Z_SLICES = new Set<ZWytheSliceChoice>([
 const VALID_TIERS = new Set<TierFilterChoice>(['all', 'truth', 'manipulate', 'display']);
 const VALID_BLAST_MODES = new Set<BlastModeChoice>(['off', 'git', 'snapshot']);
 const VALID_GROUP_BY = new Set<ViewportGroupByChoice>(['none', 'cluster', 'subkind']);
+// Hub & Surface Map ids (#146) are namespaced by the hub-topology plugin view.
+const HUB_FOCUS_ID_RE = /^(?:hub|surface):[^\s<>]{1,190}$/;
 const VALID_TABS = new Set<ViewportTabChoice>([
   '3d',
   'index',
@@ -940,6 +946,7 @@ const VALID_TABS = new Set<ViewportTabChoice>([
   'understanding',
   'lineage',
   'gate',
+  'hubs',
 ]);
 
 export function buildViewportPermalinkHash(cmd: Partial<ViewportCommand>): string {
@@ -1035,6 +1042,9 @@ export function buildViewportPermalinkHash(cmd: Partial<ViewportCommand>): strin
   if (cmd.active_tab && cmd.active_tab !== '3d' && VALID_TABS.has(cmd.active_tab)) {
     parts.push(`tab=${encodeURIComponent(cmd.active_tab)}`);
   }
+  if (cmd.hub_focus_id && HUB_FOCUS_ID_RE.test(cmd.hub_focus_id)) {
+    parts.push(`hub_focus=${encodeURIComponent(cmd.hub_focus_id)}`);
+  }
   return `#${parts.join('&')}`;
 }
 
@@ -1100,6 +1110,7 @@ export function parseViewportPermalinkHash(
     'flat2d',
     'group_by',
     'tab',
+    'hub_focus',
   ];
   if (!recognizedKeys.some((k) => rawParams.has(k))) return null;
 
@@ -1162,6 +1173,7 @@ export function parseViewportPermalinkHash(
   const flat2dVal = parseBoolParam('flat2d');
   const groupByRaw = getDecoded('group_by') as ViewportGroupByChoice | null;
   const tabRaw = getDecoded('tab') as ViewportTabChoice | null;
+  const hubFocusRaw = sanitizeViewportPlainText(getDecoded('hub_focus'), 200);
   const chronicleRaw = sanitizeViewportPlainText(getDecoded('chronicle'), 64);
   const phaseDecoded = getDecoded('phase');
   const phaseIdx =
@@ -1194,6 +1206,7 @@ export function parseViewportPermalinkHash(
     ...(flat2dVal !== undefined ? { flatten_2d: flat2dVal } : {}),
     ...(groupByRaw && VALID_GROUP_BY.has(groupByRaw) ? { group_by: groupByRaw } : {}),
     ...(tabRaw && VALID_TABS.has(tabRaw) ? { active_tab: tabRaw } : {}),
+    ...(hubFocusRaw && HUB_FOCUS_ID_RE.test(hubFocusRaw) ? { hub_focus_id: hubFocusRaw } : {}),
     z_wythe_slice: zRaw && VALID_Z_SLICES.has(zRaw) ? zRaw : null,
     zoom_stratum: zoomNum === 2 || zoomNum === 3 ? zoomNum : 1,
     framing_preset: presetRaw && VALID_PRESETS.has(presetRaw) ? presetRaw : 'iso_overview',

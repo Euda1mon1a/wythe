@@ -13,6 +13,7 @@ try {
       join(output, 'tests/scene.test.js'),
       join(output, 'src/lib/__tests__/wytheCameraChoreography.test.js'),
       join(output, 'src/lib/__tests__/wytheBrowserAi.test.js'),
+      join(output, 'src/lib/__tests__/wytheHubMap.test.js'),
     ],
     {
       stdio: 'inherit',

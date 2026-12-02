@@ -3,7 +3,7 @@
   "info": {
     "title": "Wythe API",
     "description": "Why -> Therefore: 3-tier architecture & lineage verifier. PostgreSQL holds truth, Backend manipulates truth, UI displays truth.",
-    "version": "0.2.9"
+    "version": "0.2.10"
   },
   "paths": {
     "/api/v1/adapters/slots": {
@@ -1204,6 +1204,102 @@
               "application/json": {
                 "schema": {
                   "$ref": "#/components/schemas/SourceSnippetRead"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/scans/{target_slug}/views": {
+      "get": {
+        "tags": [
+          "scans"
+        ],
+        "summary": "List Target Plugin Views",
+        "description": "List structured views that enabled plugins can derive from this target's scan.",
+        "operationId": "list_target_plugin_views_api_v1_scans__target_slug__views_get",
+        "parameters": [
+          {
+            "name": "target_slug",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Target Slug"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PluginViewListResponse"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/scans/{target_slug}/views/{view_key}": {
+      "get": {
+        "tags": [
+          "scans"
+        ],
+        "summary": "Read Target Plugin View",
+        "description": "Compute one plugin view over the cached strict scan of this target (read-only).",
+        "operationId": "read_target_plugin_view_api_v1_scans__target_slug__views__view_key__get",
+        "parameters": [
+          {
+            "name": "target_slug",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Target Slug"
+            }
+          },
+          {
+            "name": "view_key",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "pattern": "^[a-z][a-z0-9-]{0,63}$",
+              "title": "View Key"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PluginViewRead"
                 }
               }
             }
@@ -8641,6 +8737,13 @@
             "type": "array",
             "title": "Mcp Tools"
           },
+          "views": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array",
+            "title": "Views"
+          },
           "cli_subcommands": {
             "items": {
               "type": "string"
@@ -8703,6 +8806,146 @@
           "origin"
         ],
         "title": "PluginSpecItem"
+      },
+      "PluginViewListResponse": {
+        "properties": {
+          "target_slug": {
+            "type": "string",
+            "title": "Target Slug"
+          },
+          "views": {
+            "items": {
+              "$ref": "#/components/schemas/PluginViewSummary"
+            },
+            "type": "array",
+            "title": "Views"
+          },
+          "load_errors": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array",
+            "title": "Load Errors"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "target_slug"
+        ],
+        "title": "PluginViewListResponse"
+      },
+      "PluginViewRead": {
+        "properties": {
+          "target_slug": {
+            "type": "string",
+            "title": "Target Slug"
+          },
+          "key": {
+            "type": "string",
+            "title": "Key"
+          },
+          "title": {
+            "type": "string",
+            "title": "Title"
+          },
+          "schema_id": {
+            "type": "string",
+            "title": "Schema Id",
+            "default": ""
+          },
+          "plugin_name": {
+            "type": "string",
+            "title": "Plugin Name"
+          },
+          "plugin_version": {
+            "type": "string",
+            "title": "Plugin Version",
+            "default": "unknown"
+          },
+          "source_commit": {
+            "type": "string",
+            "title": "Source Commit"
+          },
+          "content_digest": {
+            "type": "string",
+            "title": "Content Digest"
+          },
+          "observed_at": {
+            "type": "string",
+            "format": "date-time",
+            "title": "Observed At"
+          },
+          "worktree_dirty": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Worktree Dirty"
+          },
+          "payload": {
+            "additionalProperties": true,
+            "type": "object",
+            "title": "Payload"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "target_slug",
+          "key",
+          "title",
+          "plugin_name",
+          "source_commit",
+          "content_digest",
+          "observed_at"
+        ],
+        "title": "PluginViewRead",
+        "description": "A plugin-derived view bound to the scan identity it was computed from.\n\n`payload` is owned by the plugin and names its own shape in `payload[\"schema\"]`; core\nonly guarantees it is a JSON object computed from the scan named by `content_digest`."
+      },
+      "PluginViewSummary": {
+        "properties": {
+          "key": {
+            "type": "string",
+            "title": "Key"
+          },
+          "title": {
+            "type": "string",
+            "title": "Title"
+          },
+          "description": {
+            "type": "string",
+            "title": "Description",
+            "default": ""
+          },
+          "schema_id": {
+            "type": "string",
+            "title": "Schema Id",
+            "default": ""
+          },
+          "plugin_name": {
+            "type": "string",
+            "title": "Plugin Name"
+          },
+          "plugin_version": {
+            "type": "string",
+            "title": "Plugin Version",
+            "default": "unknown"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "key",
+          "title",
+          "plugin_name"
+        ],
+        "title": "PluginViewSummary",
+        "description": "One structured view an enabled plugin can derive from a target's scan (#146)."
       },
       "PolicyBindingCandidate": {
         "properties": {
@@ -11467,7 +11710,8 @@
                   "governance",
                   "understanding",
                   "lineage",
-                  "gate"
+                  "gate",
+                  "hubs"
                 ]
               },
               {
@@ -11475,6 +11719,18 @@
               }
             ],
             "title": "Active Tab"
+          },
+          "hub_focus_id": {
+            "anyOf": [
+              {
+                "type": "string",
+                "maxLength": 200
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Hub Focus Id"
           },
           "open_drawer": {
             "anyOf": [
@@ -11869,6 +12125,17 @@
             "type": "string",
             "title": "Group By",
             "default": "none"
+          },
+          "hub_focus_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Hub Focus Id"
           },
           "z_wythe_slice": {
             "type": "string",
@@ -12332,6 +12599,18 @@
             "maxLength": 24,
             "title": "Group By",
             "default": "none"
+          },
+          "hub_focus_id": {
+            "anyOf": [
+              {
+                "type": "string",
+                "maxLength": 200
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Hub Focus Id"
           },
           "z_wythe_slice": {
             "type": "string",
@@ -13899,7 +14178,8 @@
                   "governance",
                   "understanding",
                   "lineage",
-                  "gate"
+                  "gate",
+                  "hubs"
                 ]
               },
               {
@@ -13907,6 +14187,18 @@
               }
             ],
             "title": "Active Tab"
+          },
+          "hub_focus_id": {
+            "anyOf": [
+              {
+                "type": "string",
+                "maxLength": 200
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Hub Focus Id"
           },
           "open_drawer": {
             "anyOf": [

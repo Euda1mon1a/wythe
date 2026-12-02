@@ -142,6 +142,9 @@ export type PluginSpecItem = components['schemas']['PluginSpecItem'] & {
 export type PluginListResponse = Omit<components['schemas']['PluginListResponse'], 'plugins'> & {
   plugins?: PluginSpecItem[];
 };
+export type PluginViewSummary = components['schemas']['PluginViewSummary'];
+export type PluginViewListResponse = components['schemas']['PluginViewListResponse'];
+export type PluginViewRead = components['schemas']['PluginViewRead'];
 export type OpenLineageTargetInfo = components['schemas']['OpenLineageTargetInfo'];
 export type OpenLineageDatasetRef = components['schemas']['OpenLineageDatasetRef'];
 export type OpenLineageDatasetItem = components['schemas']['OpenLineageDatasetItem'];
@@ -758,6 +761,12 @@ export const atlasApi = {
 
   listAdapterSlots: () => get<AdapterSlotSchema[]>('/adapters/slots'),
   listPlugins: () => get<PluginListResponse>('/adapters/plugins'),
+  listScanViews: (targetSlug: string) =>
+    get<PluginViewListResponse>(`/scans/${encodeURIComponent(targetSlug)}/views`),
+  getScanView: (targetSlug: string, viewKey: string) =>
+    get<PluginViewRead>(
+      `/scans/${encodeURIComponent(targetSlug)}/views/${encodeURIComponent(viewKey)}`,
+    ),
   listStackProfiles: () => get<StackProfileRead[]>('/adapters/profiles'),
   detectStack: (repoPath: string) =>
     get<StackDetectionResult>(`/adapters/detect?repo_path=${encodeURIComponent(repoPath)}`),

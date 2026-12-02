@@ -920,7 +920,7 @@ def test_r2_2_cli_version_flag(capsys: pytest.CaptureFixture[str]) -> None:
         cli_main(["--version"])
     assert exc_info.value.code == 0
     captured = capsys.readouterr()
-    assert "wythe 0.2.9" in captured.out
+    assert "wythe 0.2.10" in captured.out
 
 
 def test_m1_to_m3_trusted_allowlist_and_epistemic_coverage_propagation(

@@ -828,6 +828,7 @@ class UiFocusStatePayload(StrictSchema):
     compact_visible: bool = False
     flatten_2d: bool = False
     group_by: str = Field(default="none", max_length=24)
+    hub_focus_id: str | None = Field(default=None, max_length=200)
     z_wythe_slice: str = Field(default="all", max_length=24)
     zoom_stratum: Literal[1, 2, 3] = 1
     active_trace_route: str | None = Field(default=None, max_length=200)
@@ -898,6 +899,7 @@ class UiFocusExplainRead(StrictSchema):
     compact_visible: bool = False
     flatten_2d: bool = False
     group_by: str = "none"
+    hub_focus_id: str | None = None
     z_wythe_slice: str = "all"
     zoom_stratum: Literal[1, 2, 3] = 1
     visible_node_count: int = 0
@@ -1009,6 +1011,7 @@ class PluginSpecItem(StrictSchema):
     supported_zooms: list[int] = Field(default_factory=list)
     rules: list[str] = Field(default_factory=list)
     mcp_tools: list[str] = Field(default_factory=list)
+    views: list[str] = Field(default_factory=list)
     cli_subcommands: list[str] = Field(default_factory=list)
     stack_profiles: list[str] = Field(default_factory=list)
     tier_adapters: list[str] = Field(default_factory=list)
@@ -1022,6 +1025,43 @@ class PluginListResponse(StrictSchema):
     plugins: list[PluginSpecItem] = Field(default_factory=list)
     local_plugins_allowed: bool = False
     load_errors: list[str] = Field(default_factory=list)
+
+
+class PluginViewSummary(StrictSchema):
+    """One structured view an enabled plugin can derive from a target's scan (#146)."""
+
+    key: str
+    title: str
+    description: str = ""
+    schema_id: str = ""
+    plugin_name: str
+    plugin_version: str = "unknown"
+
+
+class PluginViewListResponse(StrictSchema):
+    target_slug: str
+    views: list[PluginViewSummary] = Field(default_factory=list)
+    load_errors: list[str] = Field(default_factory=list)
+
+
+class PluginViewRead(StrictSchema):
+    """A plugin-derived view bound to the scan identity it was computed from.
+
+    `payload` is owned by the plugin and names its own shape in `payload["schema"]`; core
+    only guarantees it is a JSON object computed from the scan named by `content_digest`.
+    """
+
+    target_slug: str
+    key: str
+    title: str
+    schema_id: str = ""
+    plugin_name: str
+    plugin_version: str = "unknown"
+    source_commit: str
+    content_digest: str
+    observed_at: datetime
+    worktree_dirty: bool | None = None
+    payload: dict[str, Any] = Field(default_factory=dict)
 
 
 class OpenLineageTargetInfo(StrictSchema):
@@ -1096,7 +1136,9 @@ ViewportLensChoice = Literal[
 TierFilterChoice = Literal["all", "truth", "manipulate", "display"]
 BlastModeChoice = Literal["off", "git", "snapshot"]
 ViewportGroupByChoice = Literal["none", "cluster", "subkind"]
-ViewportTabChoice = Literal["3d", "index", "governance", "understanding", "lineage", "gate"]
+ViewportTabChoice = Literal[
+    "3d", "index", "governance", "understanding", "lineage", "gate", "hubs"
+]
 
 
 def _pop_flagged_only_alias(raw: Any) -> Any:
@@ -1322,6 +1364,9 @@ class TourKeyframe(StrictSchema):
     flatten_2d: bool | None = None
     group_by: ViewportGroupByChoice | None = None
     active_tab: ViewportTabChoice | None = None
+    # Hub & Surface Map selection (#146): a `hub:<key>` or `surface:...` id from the
+    # `hub-topology` plugin view / `wythe_hub_topology` MCP tool.
+    hub_focus_id: str | None = Field(default=None, max_length=200)
     open_drawer: bool | None = None
     reset_filters: bool = False
     z_wythe_slice: ZWytheSliceChoice | None = None
@@ -1354,7 +1399,9 @@ class TourKeyframe(StrictSchema):
             for item in value
         ]
 
-    @field_validator("finding_id", "selected_node_id", "selected_edge_id", mode="before")
+    @field_validator(
+        "finding_id", "selected_node_id", "selected_edge_id", "hub_focus_id", mode="before"
+    )
     @classmethod
     def _clean_finding_id(cls, value: Any, info: Any) -> Any:
         if value is None or not isinstance(value, str):
@@ -1544,6 +1591,9 @@ class ViewportCommand(StrictSchema):
     flatten_2d: bool | None = None
     group_by: ViewportGroupByChoice | None = None
     active_tab: ViewportTabChoice | None = None
+    # Hub & Surface Map selection (#146): a `hub:<key>` or `surface:...` id from the
+    # `hub-topology` plugin view / `wythe_hub_topology` MCP tool.
+    hub_focus_id: str | None = Field(default=None, max_length=200)
     open_drawer: bool | None = None
     reset_filters: bool = False
     z_wythe_slice: ZWytheSliceChoice | None = None
@@ -1619,7 +1669,9 @@ class ViewportCommand(StrictSchema):
             for item in value
         ]
 
-    @field_validator("finding_id", "selected_node_id", "selected_edge_id", mode="before")
+    @field_validator(
+        "finding_id", "selected_node_id", "selected_edge_id", "hub_focus_id", mode="before"
+    )
     @classmethod
     def _clean_command_finding(cls, value: Any, info: Any) -> Any:
         if value is None or not isinstance(value, str):

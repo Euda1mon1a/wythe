@@ -10,7 +10,8 @@
   "include": [
     "tests/scene.test.ts",
     "src/lib/__tests__/wytheCameraChoreography.test.ts",
-    "src/lib/__tests__/wytheBrowserAi.test.ts"
+    "src/lib/__tests__/wytheBrowserAi.test.ts",
+    "src/lib/__tests__/wytheHubMap.test.ts"
   ],
   "exclude": ["node_modules"]
 }

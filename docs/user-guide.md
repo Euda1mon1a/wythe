@@ -26,14 +26,15 @@ uvx "wythe[treesitter]" serve /path/to/repo --host 127.0.0.1 --port 8780
 
 ---
 
-## 2. Workspace Tabs (`[1]`–`[4]`)
+## 2. Workspace Tabs (`[1]`–`[5]`)
 
-Switch tabs with the top-right tab bar or keys `1`–`4`:
+Switch tabs with the top-right tab bar or keys `1`–`5`:
 
 1. **3D Stratified Atlas `[1]`** — Interactive WebGL topology (with 3D tiers and 2D flat plane modes), filters, layout compaction, working sets, blast overlays, packet trace animation, and the right-hand **Node Inspector**.
 2. **3-Tier Lineage `[2]`** — Searchable table of end-to-end `Display → Route/Procedure → Service → Database Table/Guard` request chains (`Trace` animates a glowing packet across all hops in 3D).
 3. **Gate & Rules `[3]`** — Policy table backed by `atlas_rule_policies`, **Capture Ratchet Ceiling** button, **Git Diff / Snapshot Comparison**, **SARIF 2.1.0** export, **Export OpenLineage** JSON download, registered `wythe.plugins` status, `.wythe/governance.json` export/sync, and dynamic **Domain Policy Vocabularies**.
 4. **Index & Adapters `[4]`** — Keyboard-navigable sortable node index, screen-reader summary, and stack adapter coverage status.
+5. **Hub & Surface Map `[5]`** — A 2D map with four columns: `Hubs → Embedded views / Peeks / Handoffs → API doors (Read / Write) → Database truth`. It needs the optional `wythe-plugin-hub-topology` plugin; without it, the tab explains how to install it. See [Hub & Surface Map](#hub--surface-map) below.
 
 ---
 
@@ -91,7 +92,7 @@ Shortcuts apply when focus is outside `<input>`, `<textarea>`, and `<select>` co
 | `?` | Open Command Palette in command mode (`>`) |
 | `A` or `⌘J` | Open **Ask AI** on-device drawer |
 | `W` | Run **What's This?** (capture 3D screenshot + sync MCP viewport brief) |
-| `1` / `2` / `3` / `4` | Switch tabs (`3D Stratified Atlas`, `Lineage`, `Gate & Rules`, `Index`) |
+| `1` / `2` / `3` / `4` / `5` | Switch tabs (`3D Stratified Atlas`, `Lineage`, `Gate & Rules`, `Index`, `Hub & Surface Map`) |
 | `F` / `Shift+F` | Toggle fullscreen 3D canvas / browser fullscreen |
 | `T` | Cycle Stratum filter (`all` → `display` → `manipulate` → `truth`) |
 | `G` | Toggle `Flagged only` filter |
@@ -106,6 +107,33 @@ Shortcuts apply when focus is outside `<input>`, `<textarea>`, and `<select>` co
 | `0` | Clear selection and fit/reset camera |
 | `R` | Trigger rescan & seal receipt |
 | `Escape` | Blur input → close modal/drawer → clear selection → exit fullscreen |
+
+### Hub & Surface Map
+
+The map answers three questions the symbol graph does not:
+
+- Which hubs (workspaces) does the app have?
+- How does each hub show parts of the others?
+- Which API doors and tables does each hub or overlay reach?
+
+Hubs come from `.wythe/hubs.yaml` when present. Otherwise they come from Next.js / React route
+roots, feature folders and navigation label maps (see the plugin README).
+
+- **Select a hub** (`Enter` or click). The surfaces, doors and tables columns narrow to that hub's
+  lineage. A hub's lineage covers its outgoing and incoming surfaces, its own doors, the doors it
+  borrows through another hub's API client, and the tables behind those doors.
+- **Select a surface** to narrow further to one embedded view, center/side peek or handoff. The
+  details panel lists every place it occurs as `file:line`.
+- **Drill down.** `I` opens the focused item's symbol in the Node Inspector, along with its
+  findings. `O` (or **Open lineage in 3D**) loads the lineage into the 3D workspace as a compacted
+  working set. Findings inside the lineage are listed under the details panel.
+- **Keyboard.** Arrow keys move within and across the columns. `Home` / `End` jump within a
+  column. `Esc` clears the focus.
+
+Doors are labeled **READ** or **WRITE**. Tables show how many lineage doors read or write them.
+Table attribution follows Wythe's route-module granularity, and the map shows that note.
+Agents use the same ids: `wythe_hub_topology` returns them, and
+`wythe_focus_camera(active_tab="hubs", hub_focus_id=...)` focuses a hub or surface in the browser.
 
 ---
 

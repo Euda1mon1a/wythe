@@ -4,7 +4,7 @@ build-backend = "hatchling.build"
 
 [project]
 name = "wythe"
-version = "0.2.9"
+version = "0.2.10"
 description = "Why -> Therefore: 3-tier architecture verifier, cross-boundary lineage solver, and 3D WebGL atlas."
 readme = "README.md"
 license = "MIT"
@@ -101,6 +101,7 @@ pythonpath = [
   "plugins/wythe-plugin-binary/src",
   "plugins/wythe-plugin-wiretap/src",
   "plugins/wythe-plugin-agent-discordance/src",
+  "plugins/wythe-plugin-hub-topology/src",
 ]
 
 [tool.ruff]
@@ -115,6 +116,7 @@ src = [
   "plugins/wythe-plugin-binary/src",
   "plugins/wythe-plugin-wiretap/src",
   "plugins/wythe-plugin-agent-discordance/src",
+  "plugins/wythe-plugin-hub-topology/src",
 ]
 target-version = "py312"
 line-length = 100

@@ -1253,7 +1253,7 @@ def test_tier3_f05_f16_tailnet_host_allowlist_cross_port_csrf_tokens_and_version
 
     rc_ver, out_ver, err_ver = run_cli(["--version"])
     assert rc_ver == 0, err_ver
-    assert "0.2.9" in out_ver
+    assert "0.2.10" in out_ver
 
     e2e_dir = Path(__file__).resolve().parent
     forbidden = _forbidden_internal_tokens()

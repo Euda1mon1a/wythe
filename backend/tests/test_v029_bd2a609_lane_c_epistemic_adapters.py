@@ -43,12 +43,16 @@ def _w(root: Path, rel: str, text: str) -> Path:
     return dest
 
 
-def test_p0_1_fn_head_re_and_benign_32kb_html_under_25ms(tmp_path: Path) -> None:
-    """P0-1: _FN_HEAD_RE and 32 KB benign HTML scan complete in < 25 ms without cubic backtracking."""
+def test_p0_1_fn_head_re_and_benign_32kb_html_stay_bounded(tmp_path: Path) -> None:
+    """P0-1: _FN_HEAD_RE and a 32 KB benign HTML scan finish without cubic backtracking.
+
+    Cubic backtracking on these inputs would take far longer than 250 ms. That budget matches the
+    other guards aligned with shared Linux CI runners, where this scan measures about 25 ms.
+    """
     t0 = time.perf_counter()
     assert _FN_HEAD_RE.search(" " * 8000 + "x") is None
     dt_regex_ms = (time.perf_counter() - t0) * 1000.0
-    assert dt_regex_ms < 25.0, f"_FN_HEAD_RE took {dt_regex_ms:.2f} ms"
+    assert dt_regex_ms < 250.0, f"_FN_HEAD_RE took {dt_regex_ms:.2f} ms"
 
     html_body = "<div>" + ("hello world " * 2500) + "</div>"
     assert len(html_body) >= 30_000
@@ -58,7 +62,7 @@ def test_p0_1_fn_head_re_and_benign_32kb_html_under_25ms(tmp_path: Path) -> None
     t1 = time.perf_counter()
     findings, reads = analyze_display_confabulation_and_reads(tmp_path, "frontend", disp, strict=True)
     dt_html_ms = (time.perf_counter() - t1) * 1000.0
-    assert dt_html_ms < 25.0, f"32 KB HTML scan took {dt_html_ms:.2f} ms"
+    assert dt_html_ms < 250.0, f"32 KB HTML scan took {dt_html_ms:.2f} ms"
     assert findings == [] and reads == []
 
     # Also verify HTML with an inline <script> + 30 KB markup and arrow/method parameter shadowing
@@ -75,7 +79,7 @@ def test_p0_1_fn_head_re_and_benign_32kb_html_under_25ms(tmp_path: Path) -> None
     t2 = time.perf_counter()
     findings2, _ = analyze_display_confabulation_and_reads(tmp_path, "frontend", disp, strict=True)
     dt_script_ms = (time.perf_counter() - t2) * 1000.0
-    assert dt_script_ms < 25.0, f"32 KB HTML+script scan took {dt_script_ms:.2f} ms"
+    assert dt_script_ms < 250.0, f"32 KB HTML+script scan took {dt_script_ms:.2f} ms"
     assert findings2 == []
 
 

@@ -234,6 +234,15 @@ protocols simultaneously on one plugin object:
   expanding the 4-tool `< 2,000 B` `slm` slice), `cli_subcommands`
   (`wythe watch-solver`), and `companion_handlers` (`wythe companion
   --cp-model-proto ... --cp-solver-response ...`).
+- **Structured views (`PluginViewSpec`, #146)**: A plugin may declare
+  read-only `views` that derive a JSON object from a scan report. Core
+  serves them at `GET /api/v1/scans/{slug}/views` and
+  `GET /api/v1/scans/{slug}/views/{key}`, bound to the scan's
+  `content_digest`, without adding domain fields to core schemas.
+  Handlers receive a detached report copy. The payload must be a JSON
+  object under 8 MiB that names its own `schema`, and a handler fault
+  returns HTTP 502 instead of a partial payload. The first plugin to
+  declare a key serves it.
 - **Fault isolation**: Plugins execute in deterministic name order. If
   an installed plugin raises an exception, Wythe isolates the failure
   (rolling back partial list mutations) and appends a diagnostic scan
@@ -298,7 +307,7 @@ ship as separate optional `wythe.plugins` packages:
   triples, hop-only vs caller-verified attribution, perturbation
   matrices, and fail-closed rejection of raw transcripts, audio bytes,
   or credentials.
-- **Passive non-execution & non-certification**: None of the nine
+- **Passive non-execution & non-certification**: None of the ten
   plugins imports target code, invokes `ldd`/CMake/Bazel/`swiftc`/
   `xcrun`, executes a target binary or solver, or certifies security,
   propagator soundness, or NP-hard global optimality.

@@ -36,10 +36,13 @@ export const atlasKeys = {
   healthz: ['healthz'] as const,
   slots: ['adapter-slots'] as const,
   plugins: ['adapter-plugins'] as const,
+  scanViews: (slug: string) => ['scan-views', slug] as const,
+  scanView: (slug: string, viewKey: string, digest: string) =>
+    ['scan-view', slug, viewKey, digest] as const,
   profiles: ['stack-profiles'] as const,
 };
 
-export const WYTHE_STATIC_VERSION = '0.2.9';
+export const WYTHE_STATIC_VERSION = '0.2.10';
 
 export function useWytheVersion() {
   return useQuery({
@@ -78,6 +81,27 @@ export function useTargetScan(slug: string) {
     queryKey: atlasKeys.scan(slug),
     queryFn: () => atlasApi.getScan(slug),
     enabled: Boolean(slug),
+  });
+}
+
+/** Structured views enabled plugins can derive from this target's scan (#146). */
+export function useScanViews(slug: string) {
+  return useQuery({
+    queryKey: atlasKeys.scanViews(slug),
+    queryFn: () => atlasApi.listScanViews(slug),
+    enabled: Boolean(slug),
+    staleTime: 60_000,
+  });
+}
+
+/** One plugin view, keyed by the scan digest so a rescan refetches it. */
+export function useScanView(slug: string, viewKey: string, scanDigest: string, enabled: boolean) {
+  return useQuery({
+    queryKey: atlasKeys.scanView(slug, viewKey, scanDigest),
+    queryFn: () => atlasApi.getScanView(slug, viewKey),
+    enabled: Boolean(slug && viewKey && scanDigest) && enabled,
+    staleTime: Infinity,
+    retry: false,
   });
 }
 

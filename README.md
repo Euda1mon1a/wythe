@@ -17,7 +17,7 @@ Wythe supports **38 stack profiles** via `--profile auto` (**1 production-dogfoo
 
 > [!IMPORTANT]
 > **Status, Maturity & Zero-Maintenance Notice (`"AS IS"`)**
-> - **No Maintenance Promises:** Wythe is released free under the MIT License strictly **"AS IS"** as an open-source give-back from internal engineering work. The author makes **zero promises of ongoing maintenance, bug fixes, feature requests, support, SLAs, or issue/PR turnaround**. Pin exact tags or commit SHAs in CI (e.g., `Euda1mon1a/wythe@v0.2.9` or `wythe==0.2.9`) and fork freely. See [`SUPPORT.md`](SUPPORT.md) and [`CONTRIBUTING.md`](CONTRIBUTING.md) before opening an issue or pull request.
+> - **No Maintenance Promises:** Wythe is released free under the MIT License strictly **"AS IS"** as an open-source give-back from internal engineering work. The author makes **zero promises of ongoing maintenance, bug fixes, feature requests, support, SLAs, or issue/PR turnaround**. Pin exact tags or commit SHAs in CI (e.g., `Euda1mon1a/wythe@v0.2.10` or `wythe==0.2.10`) and fork freely. See [`SUPPORT.md`](SUPPORT.md) and [`CONTRIBUTING.md`](CONTRIBUTING.md) before opening an issue or pull request.
 > - **Tier-1 vs. Experimental Adapters:** Only **`fastapi-sqlalchemy-nextjs`** (`postgres-sqlalchemy` + `python-fastapi` + `typescript-nextjs`) is marked **`implemented`** (production-hardened & self-dogfooded). The other **36 experimental profiles** (`nextjs-prisma`, `node-kysely-react`, `node-sql-tools-sveltekit`, `django-nextjs`, `postgres-drizzle-nextjs`, `postgres-go-react`, `rust-fullstack-wasm`, partial-coverage profiles, etc.) are marked **`experimental`**—prefer `wythe diff` or `.wythe/governance.json` ratchets before enabling `--strict`.
 
 ---
@@ -61,7 +61,7 @@ Pin an explicit release tag (do not track unpinned branches if you want zero-sur
 - uses: actions/checkout@v4
   with:
     fetch-depth: 0
-- uses: Euda1mon1a/wythe@v0.2.9
+- uses: Euda1mon1a/wythe@v0.2.10
   with:
     mode: diff
     base-ref: origin/main
@@ -321,6 +321,11 @@ binary strata (`0` target-binary/`ldd` or build-tool execution;
   continuity, cross-agent isolation, hop-only vs caller-verified
   attribution, and missing SDK authorization receipt checks
   (`DISC-001`, `DISC-002`, MCP `wythe_agent_discordance`).
+- `wythe-plugin-hub-topology` (`#146`): Hub & Surface Map. Rolls the display
+  tier into hubs and classifies cross-hub Embedded Views, center/side Peeks and
+  Handoffs, each with its Read/Write API doors and tables. Configured by
+  `.wythe/hubs.yaml` or inferred from route conventions. Served as plugin view
+  `hub-topology`, the `Hub & Surface Map` tab and MCP `wythe_hub_topology`.
 - `wythe-plugin-agent-harness`, `wythe-plugin-cpsat`, &
   `wythe-plugin-solver-chronicle`: Agent prompt/tool hygiene
   (`AGENT-001..003`), domain CP-SAT lineage, and 6-phase chronicles.

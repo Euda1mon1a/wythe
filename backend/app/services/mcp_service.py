@@ -349,7 +349,14 @@ MCP_TOOLS: list[dict[str, Any]] = [
                 },
                 "active_tab": {
                     "type": "string",
-                    "enum": ["3d", "index", "governance", "understanding", "lineage", "gate"],
+                    "enum": ["3d", "index", "governance", "understanding", "lineage", "gate", "hubs"],
+                },
+                "hub_focus_id": {
+                    "type": "string",
+                    "description": (
+                        "Hub & Surface Map selection: a `hub:<key>` or `surface:...` id from "
+                        "`wythe_hub_topology`; pair with `active_tab='hubs'`. `reset_filters` clears it."
+                    ),
                 },
                 "open_drawer": {
                     "type": "boolean",
@@ -463,9 +470,10 @@ MCP_TOOLS: list[dict[str, Any]] = [
                 "compact_visible": {"type": "boolean"},
                 "flatten_2d": {"type": "boolean"},
                 "group_by": {"type": "string", "enum": ["none", "cluster", "subkind"]},
+                "hub_focus_id": {"type": "string"},
                 "active_tab": {
                     "type": "string",
-                    "enum": ["3d", "index", "governance", "understanding", "lineage", "gate"],
+                    "enum": ["3d", "index", "governance", "understanding", "lineage", "gate", "hubs"],
                 },
                 "open_drawer": {"type": "boolean"},
                 "reset_filters": {"type": "boolean", "default": False},
@@ -972,6 +980,7 @@ def _execute_camera_choreography_tool(
         "flatten_2d",
         "group_by",
         "active_tab",
+        "hub_focus_id",
         "open_drawer",
         "reset_filters",
         "z_wythe_slice",
@@ -1026,6 +1035,7 @@ def _execute_camera_choreography_tool(
         "edge_filter",
         "search_query",
         "diff_base_ref",
+        "hub_focus_id",
     ):
         opt_val = args.get(opt_str_key)
         if opt_val is not None and not isinstance(opt_val, str):
@@ -1100,6 +1110,7 @@ def _execute_camera_choreography_tool(
         flatten_2d=opt_bool_fields["flatten_2d"],
         group_by=args.get("group_by"),
         active_tab=args.get("active_tab"),
+        hub_focus_id=args.get("hub_focus_id"),
         open_drawer=opt_bool_fields["open_drawer"],
         reset_filters=reset_filters_val,
         z_wythe_slice=args.get("z_wythe_slice"),
@@ -1263,6 +1274,7 @@ def _execute_camera_choreography_tool(
         "flatten_2d": prelim_cmd.flatten_2d,
         "group_by": prelim_cmd.group_by,
         "active_tab": prelim_cmd.active_tab,
+        "hub_focus_id": prelim_cmd.hub_focus_id,
         "open_drawer": prelim_cmd.open_drawer,
         "reset_filters": prelim_cmd.reset_filters,
     }
@@ -1417,6 +1429,7 @@ def _execute_camera_choreography_tool(
         "flatten_2d": final_cmd.flatten_2d,
         "group_by": final_cmd.group_by,
         "active_tab": final_cmd.active_tab,
+        "hub_focus_id": final_cmd.hub_focus_id,
         "open_drawer": final_cmd.open_drawer,
         "z_wythe_slice": final_cmd.z_wythe_slice,
         "zoom_stratum": final_cmd.zoom_stratum,
@@ -2076,6 +2089,7 @@ def _execute_tool_blocks(
             "compact_visible": explain.compact_visible,
             "flatten_2d": explain.flatten_2d,
             "group_by": explain.group_by,
+            "hub_focus_id": explain.hub_focus_id,
             "z_wythe_slice": explain.z_wythe_slice,
             "zoom_stratum": explain.zoom_stratum,
             "visible_node_count": explain.visible_node_count,
