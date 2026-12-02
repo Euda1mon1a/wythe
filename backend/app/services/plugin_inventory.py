@@ -7,6 +7,7 @@ the GUI, so every surface uses the same states, reasons and next steps.
 from __future__ import annotations
 
 import importlib.metadata
+import re
 from collections.abc import Iterable, Sequence
 from pathlib import Path
 
@@ -66,11 +67,28 @@ def describe_adds(spec: WythePluginSpec) -> list[str]:
     return adds or ["metadata only"]
 
 
+# Names, versions and reasons of plugins that were NOT loaded come from package metadata that
+# may be planted by the scanned repository. Never build a shell command from them, and strip
+# terminal control characters and Markdown backticks before display (#148 review).
+_UNTRUSTED_TEXT_RE = re.compile(r"[\x00-\x1f\x7f-\x9f`]")
+_PLAIN_PACKAGE_NAME_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$")
+
+
+def _clean(text: str | None, limit: int = 600) -> str:
+    return _UNTRUSTED_TEXT_RE.sub("", text or "")[:limit]
+
+
+def _disable_hint(name: str, verb: str) -> str:
+    """`set WYTHE_DISABLED_PLUGINS=name` only when the name is a plain package name."""
+    if _PLAIN_PACKAGE_NAME_RE.match(name):
+        return f"To {verb} without it, set {DISABLED_PLUGINS_ENV}={name}."
+    return f"To {verb} without it, add its name to {DISABLED_PLUGINS_ENV}."
+
+
 def _install_hint(name: str, distribution: str | None) -> str:
+    """A copyable install command, only ever from the static first-party catalog."""
     fp = find_first_party(name, distribution)
-    if fp is not None:
-        return fp.install_command
-    return f"uv tool install --with {distribution or name} 'wythe[treesitter]'"
+    return fp.install_command if fp is not None else ""
 
 
 def _entry_point_distributions() -> dict[str, str]:
@@ -128,47 +146,46 @@ def _registered_item(spec: WythePluginSpec, distribution: str | None) -> PluginS
 
 def _problem_item(diag: PluginDiagnostic) -> PluginStatusItem:
     fp = find_first_party(diag.name, diag.distribution)
+    name = _clean(diag.name, 128)
     state: str = diag.state
     command = ""
+    source = "" if fp is not None else ", from a source you trust,"
     if diag.state == "blocked" and is_plugin_disabled_by_config(diag.name, diag.distribution):
         # The operator switched it off, so the refusal costs nothing they expected to run.
         state = "disabled"
         next_step = (
-            f"Remove '{diag.name}' from {DISABLED_PLUGINS_ENV} or drop --disable-plugin "
-            f"{diag.name} once it is installed where Wythe trusts it."
+            f"Remove it from {DISABLED_PLUGINS_ENV} or drop --disable-plugin once it is "
+            "installed where Wythe trusts it."
         )
     elif diag.state == "blocked" and "inside scanned repository" in diag.reason:
         command = _install_hint(diag.name, diag.distribution)
         next_step = (
             "Wythe never loads plugins installed inside the repository it is scanning. "
-            "Install Wythe and the plugin outside it (for example as a uv tool), then rerun. "
-            f"{_NO_BYPASS} To scan without it, set {DISABLED_PLUGINS_ENV}={diag.name}."
+            f"Install Wythe and the plugin{source} outside it (for example as a uv tool), then "
+            f"rerun. {_NO_BYPASS} {_disable_hint(name, 'scan')}"
         )
     elif diag.state == "blocked":
         command = _install_hint(diag.name, diag.distribution)
         next_step = (
-            "Install it into the same environment as Wythe, then restart. "
-            f"{_NO_BYPASS} To run without it, set {DISABLED_PLUGINS_ENV}={diag.name}."
+            f"Install it{source} into the same environment as Wythe, then restart. "
+            f"{_NO_BYPASS} {_disable_hint(name, 'run')}"
         )
     elif diag.state == "failed":
-        next_step = (
-            f"Reinstall or update {diag.distribution or diag.name}; Wythe isolated the error "
-            "and skipped the plugin."
-        )
+        next_step = "Reinstall or update it; Wythe isolated the error and skipped the plugin."
     else:
         next_step = (
-            f"Two plugins are named '{diag.name}' and the {diag.winner_origin} one is in use. "
+            f"Two plugins share this name and the {diag.winner_origin} one is in use. "
             "Uninstall or rename the other."
         )
     return PluginStatusItem(
-        name=diag.name,
+        name=name,
         state=state,  # type: ignore[arg-type]
         origin=diag.origin,
-        version=diag.version or "unknown",
+        version=_clean(diag.version, 64) or "unknown",
         description=fp.summary if fp is not None else "",
-        distribution=diag.distribution,
+        distribution=_clean(diag.distribution, 128) or None,
         trusted=False if diag.state == "blocked" else None,
-        reason=diag.reason,
+        reason=_clean(diag.reason),
         next_step=next_step,
         command=command,
     )
@@ -416,14 +433,14 @@ def build_plugin_runs(
         switched_off = is_plugin_disabled_by_config(diag.name, diag.distribution)
         runs.append(
             PluginRunSummary(
-                name=diag.name,
-                version=diag.version or "unknown",
+                name=_clean(diag.name, 128),
+                version=_clean(diag.version, 64) or "unknown",
                 origin=diag.origin,
                 outcome="disabled" if switched_off else diag.state,
                 note=(
-                    f"switched off by configuration; also {diag.state}: {diag.reason}"
+                    f"switched off by configuration; also {diag.state}: {_clean(diag.reason)}"
                     if switched_off
-                    else diag.reason
+                    else _clean(diag.reason)
                 ),
             )
         )
