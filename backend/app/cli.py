@@ -7,6 +7,7 @@ import importlib.metadata
 import json
 import os
 import re
+import shlex
 import stat
 import sys
 import urllib.parse
@@ -18,13 +19,15 @@ import uvicorn
 
 from app.adapters.autodetect import detect_repository_stack
 from app.adapters.plugin_registry import (
-    ENTRY_POINT_GROUP,
+    DISABLED_PLUGINS_ENV,
     _normalize_artifact_tuple,
+    configured_disabled_plugins,
+    disabled_plugins_scope,
     discover_plugins,
     dispatch_plugin_cli_subcommand,
     get_active_stratum_artifacts,
-    list_registered_plugins,
     run_plugin_companion_handlers,
+    set_cli_disabled_plugins,
     stratum_artifacts_scope,
 )
 from app.core.config import load_settings
@@ -49,6 +52,12 @@ from app.services.llm_context_service import (
     build_llms_txt_brief,
 )
 from app.services.mcp_service import run_mcp_stdio_server
+from app.services.plugin_inventory import (
+    attention_line,
+    build_plugin_inventory,
+    render_plugin_inventory_text,
+    summarize_plugin_runs,
+)
 from app.services.portable_config_service import (
     _read_bundle_from_trusted_git_ref,
     export_portable_bundle_to_disk,
@@ -445,6 +454,17 @@ def _print_report_summary(report) -> None:
             f"  Legacy Bridge            : {lb.receipts_verified}/{lb.receipts_checked} receipts verified "
             f"({lb.receipts_changed} changed, {lb.cutover_reclassified_count} completed cutover(s) normalized to clean)"
         )
+    plugin_runs = getattr(report, "plugin_runs", None) or []
+    if plugin_runs:
+        print(f"  Plugins                  : {summarize_plugin_runs(plugin_runs)}")
+        flagged = [r for r in plugin_runs if r.outcome in ("blocked", "failed")]
+        if flagged:
+            named = ", ".join(f"{r.name} ({r.outcome})" for r in flagged)
+            print(
+                f"WARNING: {len(flagged)} plugin(s) did not run: {named}. Coverage is "
+                f"incomplete; run 'wythe plugins {shlex.quote(report.repo_path)}' for details.",
+                file=sys.stderr,
+            )
     print(
         f"  Gate Verdict             : {report.gate.verdict} (mode={report.gate.mode}, "
         f"blocking={s.blocking_findings}, warnings={s.warning_findings})"
@@ -496,6 +516,21 @@ def _add_plugin_optin_args(p: argparse.ArgumentParser) -> None:
         action="append",
         default=None,
         help="Explicit local plugin module or .py file (requires --allow-local-plugins)",
+    )
+    _add_disable_plugin_arg(p)
+
+
+def _add_disable_plugin_arg(p: argparse.ArgumentParser) -> None:
+    p.add_argument(
+        "--disable-plugin",
+        dest="disable_plugins",
+        action="append",
+        default=None,
+        metavar="NAME",
+        help=(
+            "Switch off an installed plugin for this run (repeatable; also "
+            f"{DISABLED_PLUGINS_ENV}=a,b). Disabled plugins never run and are listed as disabled."
+        ),
     )
 
 
@@ -885,6 +920,12 @@ def _get_cli_version() -> str:
 
 
 def main(argv: list[str] | None = None) -> int:
+    """CLI entry point; `--disable-plugin` values never outlive one invocation (#148)."""
+    with disabled_plugins_scope():
+        return _main(argv)
+
+
+def _main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(prog="wythe", description="Wythe — 3-Tier Architecture & Lineage Verifier")
     parser.add_argument(
         "-V",
@@ -920,7 +961,29 @@ def main(argv: list[str] | None = None) -> int:
         "plugins",
         help="List built-in and installed wythe.plugins entry points (never imports target repo code)",
     )
-    p_plugins.add_argument("--json", dest="as_json", action="store_true", help="Emit JSON metadata")
+    p_plugins.add_argument(
+        "path",
+        nargs="?",
+        default=None,
+        help=(
+            "Optional repository path: show plugins as a scan of it would load them "
+            "(plugins installed inside the scanned repository are blocked)"
+        ),
+    )
+    p_plugins.add_argument(
+        "--json", dest="as_json", action="store_true", help="Emit the plugin inventory as JSON"
+    )
+    p_plugins.add_argument(
+        "--check",
+        action="store_true",
+        help="Exit 1 when any installed plugin is blocked or failed to load (CI, post-upgrade)",
+    )
+    p_plugins.add_argument(
+        "--all",
+        dest="show_all",
+        action="store_true",
+        help="Also list install commands for first-party plugins that are not installed",
+    )
     _add_plugin_optin_args(p_plugins)
 
     p_companion = sub.add_parser(
@@ -1198,10 +1261,12 @@ def main(argv: list[str] | None = None) -> int:
         default=None,
         help="Comma-separated allowed Host header patterns (e.g. '*.ts.net,100.64.0.0/10' or 'tailnet')",
     )
+    _add_disable_plugin_arg(p_serve)
 
     raw_argv = list(sys.argv[1:] if argv is None else argv)
     if raw_argv and raw_argv[0] == "watch-solver":
         watch_ns, forward_args = p_watch.parse_known_args(raw_argv[1:])
+        set_cli_disabled_plugins(watch_ns.disable_plugins)
         try:
             rc = dispatch_plugin_cli_subcommand(
                 "watch-solver",
@@ -1224,13 +1289,15 @@ def main(argv: list[str] | None = None) -> int:
         return rc
 
     args = parser.parse_args(argv)
+    set_cli_disabled_plugins(getattr(args, "disable_plugins", None))
 
     if args.cmd == "security":
         return run_security_command(args)
 
     if args.cmd == "plugins":
         try:
-            items = list_registered_plugins(
+            inventory = build_plugin_inventory(
+                repo_root=Path(args.path).resolve() if args.path else None,
                 allow_local_plugins=bool(args.allow_local_plugins),
                 local_plugin_modules=args.local_plugins,
             )
@@ -1238,32 +1305,10 @@ def main(argv: list[str] | None = None) -> int:
             print(f"wythe plugins error: {exc}", file=sys.stderr)
             return 2
         if args.as_json:
-            print(
-                json.dumps(
-                    {
-                        "entry_point_group": ENTRY_POINT_GROUP,
-                        "allow_local_plugins": bool(args.allow_local_plugins),
-                        "count": len(items),
-                        "plugins": items,
-                    },
-                    indent=2,
-                )
-            )
-            return 0
-        print(f"Wythe Registered Plugins (group={ENTRY_POINT_GROUP}, count={len(items)})")
-        for item in items:
-            default_state = "on" if item.get("enabled_by_default") else "off"
-            zooms = item.get("supported_zooms")
-            stratum_tag = (
-                f", StratumPlugin zooms={','.join(str(z) for z in zooms)}"
-                if item.get("kind") == "stratum_inspector" and isinstance(zooms, list) and zooms
-                else (", StratumPlugin" if item.get("kind") == "stratum_inspector" else "")
-            )
-            print(
-                f"  - {item['name']} [{item['origin']}, {item['kind']}{stratum_tag}, "
-                f"v{item['version']}, default={default_state}] :: {item['description']}"
-            )
-        return 0
+            print(json.dumps(inventory.model_dump(mode="json"), indent=2))
+        else:
+            print(render_plugin_inventory_text(inventory, show_available=bool(args.show_all)))
+        return 1 if (args.check and inventory.needs_attention) else 0
 
     if args.cmd == "export-openapi":
         try:
@@ -1425,6 +1470,9 @@ def main(argv: list[str] | None = None) -> int:
         try:
             if args.allowed_hosts:
                 os.environ["WYTHE_ALLOWED_HOSTS"] = str(args.allowed_hosts)
+            if args.disable_plugins:
+                # The server reads the environment, so request threads see the same switch.
+                os.environ[DISABLED_PLUGINS_ENV] = ",".join(sorted(configured_disabled_plugins()))
             settings = load_settings()
             bind_host = args.host or settings.api_host
             bind_port = settings.api_port if args.port is None else int(args.port)
@@ -1452,6 +1500,9 @@ def main(argv: list[str] | None = None) -> int:
                         f"Registered target '{resolved_target.slug}' "
                         f"({resolved_target.stack_profile_slug}) -> {resolved_target.repo_path}"
                     )
+            serve_attention = attention_line(build_plugin_inventory())
+            if serve_attention:
+                print(f"WARNING: {serve_attention}", file=sys.stderr)
             print(f"Wythe serving on http://{bind_host}:{bind_port}")
             uvicorn.run(
                 "app.main:app",

@@ -62,8 +62,9 @@ def get_adapter_slots() -> list[AdapterSlotSchema]:
     return build_default_registry().list_slots()
 
 
-@router.get("/plugins", response_model=PluginListResponse)
+@router.get("/plugins", response_model=PluginListResponse, deprecated=True)
 def get_registered_plugins() -> PluginListResponse:
+    """Deprecated alias kept for one release; use `GET /api/v1/plugins` (#148)."""
     load_errors: list[str] = []
     specs = discover_plugins(
         include_builtins=True,

@@ -18,6 +18,7 @@ import importlib.metadata
 import importlib.util
 import inspect
 import json
+import os
 import re
 import sys
 import sysconfig
@@ -83,6 +84,57 @@ _VALID_STRENGTHS = ("ast_exact", "structural_match", "heuristic")
 _VALID_MATURITIES = ("implemented", "experimental")
 _PLUGIN_IMPORT_LOCK = threading.RLock()
 _OS_ROOT_SYMLINK_DIRS: frozenset[str] = frozenset({"tmp", "var", "etc"})
+
+# Operator switch for installed plugins (#148). `WYTHE_DISABLED_PLUGINS` covers long-running
+# servers; `--disable-plugin` covers one CLI invocation through `_CLI_DISABLED_PLUGINS`.
+DISABLED_PLUGINS_ENV = "WYTHE_DISABLED_PLUGINS"
+_CLI_DISABLED_PLUGINS: ContextVar[frozenset[str]] = ContextVar(
+    "wythe_cli_disabled_plugins",
+    default=frozenset(),
+)
+_PLUGIN_DIST_PREFIX = "wythe-plugin-"
+_PLUGIN_NAME_FOLD_RE = re.compile(r"[-_.\s]+")
+
+
+def normalize_plugin_name(name: str) -> str:
+    """Fold `compiler_ir`, `Compiler-IR` and `wythe-plugin-compiler-ir` to one comparable key."""
+    folded = _PLUGIN_NAME_FOLD_RE.sub("-", str(name).strip().lower()).strip("-")
+    return folded.removeprefix(_PLUGIN_DIST_PREFIX)
+
+
+def parse_plugin_name_list(raw: str | Sequence[str] | None) -> frozenset[str]:
+    """Parse comma-separated or repeated plugin names into normalized keys."""
+    if not raw:
+        return frozenset()
+    chunks = [raw] if isinstance(raw, str) else [str(c) for c in raw]
+    names = (normalize_plugin_name(part) for chunk in chunks for part in chunk.split(","))
+    return frozenset(n for n in names if n)
+
+
+def set_cli_disabled_plugins(names: str | Sequence[str] | None) -> None:
+    """Record `--disable-plugin` values for the current CLI invocation's context."""
+    _CLI_DISABLED_PLUGINS.set(parse_plugin_name_list(names))
+
+
+@contextmanager
+def disabled_plugins_scope(names: str | Sequence[str] | None = None) -> Iterator[None]:
+    """Scope CLI-disabled plugin names so they never leak into later calls in one process."""
+    previous = _CLI_DISABLED_PLUGINS.set(parse_plugin_name_list(names))
+    try:
+        yield
+    finally:
+        _CLI_DISABLED_PLUGINS.reset(previous)
+
+
+def configured_disabled_plugins() -> frozenset[str]:
+    """Normalized plugin names switched off by `WYTHE_DISABLED_PLUGINS` or `--disable-plugin`."""
+    return parse_plugin_name_list(os.environ.get(DISABLED_PLUGINS_ENV)) | _CLI_DISABLED_PLUGINS.get()
+
+
+def is_plugin_disabled_by_config(*names: str | None) -> bool:
+    """True when any of a plugin's names (spec, entry point, distribution) is switched off."""
+    disabled = configured_disabled_plugins()
+    return bool(disabled) and any(normalize_plugin_name(n) in disabled for n in names if n)
 
 _ACTIVE_STRATUM_ARTIFACTS: ContextVar[tuple[tuple[str, tuple[str, ...]], ...]] = ContextVar(
     "wythe_active_stratum_artifacts",
@@ -364,6 +416,28 @@ class PostScanPluginExecution:
     executed_plugins: list[str] = field(default_factory=list)
     findings: list[RawCandidateFinding] = field(default_factory=list)
     notes: list[str] = field(default_factory=list)
+    failed_plugins: list[str] = field(default_factory=list)
+    findings_by_plugin: dict[str, int] = field(default_factory=dict)
+
+
+PluginDiagnosticState = Literal["blocked", "failed", "shadowed"]
+
+
+@dataclass(frozen=True)
+class PluginDiagnostic:
+    """Why a discovered plugin is not registered (#148).
+
+    `blocked`: refused by the trust check. `failed`: trusted, but import or spec coercion
+    raised. `shadowed`: another plugin with the same name registered first.
+    """
+
+    name: str
+    origin: PluginOrigin
+    state: PluginDiagnosticState
+    reason: str
+    distribution: str | None = None
+    version: str | None = None
+    winner_origin: PluginOrigin | None = None
 
 
 @dataclass(frozen=True)
@@ -1367,6 +1441,19 @@ def _load_local_plugin_target(target_spec: str) -> tuple[str, object]:
     return default_name, loaded
 
 
+def _entry_point_distribution(ep: object) -> tuple[str | None, str | None]:
+    """Return `(distribution_name, version)` from entry-point metadata without importing it."""
+    dist_obj = getattr(ep, "dist", None)
+    if dist_obj is None:
+        return None, None
+    try:
+        raw_name = getattr(dist_obj, "name", None) or dist_obj.metadata["Name"]
+    except Exception:  # noqa: BLE001 - metadata is advisory for status display only
+        raw_name = None
+    raw_ver = getattr(dist_obj, "version", None)
+    return (str(raw_name) if raw_name else None), (str(raw_ver) if raw_ver else None)
+
+
 def discover_plugins(
     *,
     repo_root: Path | None = None,
@@ -1377,11 +1464,16 @@ def discover_plugins(
     strict_plugins: bool = False,
     notes_out: list[str] | None = None,
     failures_out: list[str] | None = None,
+    diagnostics_out: list[PluginDiagnostic] | None = None,
 ) -> list[WythePluginSpec]:
     """Discover built-in, installed `entry_points`, and explicit opt-in local plugins.
 
     Note: `repo_root` is accepted so callers can quarantine untrusted `.dist-info` metadata
     inside `repo_root` or CWD whenever `allow_local_plugins=False`.
+
+    `diagnostics_out` receives one structured `PluginDiagnostic` per plugin that is blocked,
+    failed to load, or shadowed (#148). A blocked plugin is also reported through
+    `failures_out`, so scans mark coverage incomplete, unless the operator disabled it.
     """
     if local_plugin_modules and not allow_local_plugins:
         raise PermissionError(
@@ -1390,17 +1482,31 @@ def discover_plugins(
         )
 
     collected: list[WythePluginSpec] = []
-    seen_names: set[str] = set()
+    seen_origins: dict[str, PluginOrigin] = {}
+
+    def _diagnose(diag: PluginDiagnostic) -> None:
+        if diagnostics_out is not None:
+            diagnostics_out.append(diag)
 
     def _register_batch(batch: Sequence[WythePluginSpec]) -> None:
         for spec in batch:
-            if spec.name in seen_names:
+            if spec.name in seen_origins:
                 if notes_out is not None:
                     notes_out.append(
                         f"Plugin '{spec.name}' ({spec.origin}) skipped: name already registered."
                     )
+                _diagnose(
+                    PluginDiagnostic(
+                        name=spec.name,
+                        origin=spec.origin,
+                        state="shadowed",
+                        reason=f"a {seen_origins[spec.name]} plugin with the same name registered first",
+                        version=spec.version or None,
+                        winner_origin=seen_origins[spec.name],
+                    )
+                )
                 continue
-            seen_names.add(spec.name)
+            seen_origins[spec.name] = spec.origin
             collected.append(spec)
 
     if include_builtins:
@@ -1417,11 +1523,29 @@ def discover_plugins(
                     ep, repo_root=repo_root
                 )
                 if not trusted_ok:
+                    blocked_msg = (
+                        f"Plugin '{ep.name}' (entry_point) blocked under allow_local_plugins=False: "
+                        f"{untrusted_reason}."
+                    )
                     if notes_out is not None:
-                        notes_out.append(
-                            f"Plugin '{ep.name}' (entry_point) blocked under allow_local_plugins=False: "
-                            f"{untrusted_reason}."
+                        notes_out.append(blocked_msg)
+                    ep_dist_name, ep_dist_ver = _entry_point_distribution(ep)
+                    # An installed plugin that was expected to run but was refused leaves the
+                    # scan's coverage incomplete; disabling it on purpose accepts the gap.
+                    if failures_out is not None and not is_plugin_disabled_by_config(
+                        ep.name, ep_dist_name
+                    ):
+                        failures_out.append(blocked_msg)
+                    _diagnose(
+                        PluginDiagnostic(
+                            name=ep.name,
+                            origin="entry_point",
+                            state="blocked",
+                            reason=untrusted_reason,
+                            distribution=ep_dist_name,
+                            version=ep_dist_ver,
                         )
+                    )
                     continue
             dist_obj = getattr(ep, "dist", None)
             dist_ver = getattr(dist_obj, "version", None) or "unknown"
@@ -1467,6 +1591,17 @@ def discover_plugins(
                     notes_out.append(msg)
                 if failures_out is not None:
                     failures_out.append(msg)
+                ep_dist_name, _ = _entry_point_distribution(ep)
+                _diagnose(
+                    PluginDiagnostic(
+                        name=ep.name,
+                        origin="entry_point",
+                        state="failed",
+                        reason=f"{type(exc).__name__}: {exc}",
+                        distribution=ep_dist_name,
+                        version=str(dist_ver),
+                    )
+                )
         ep_specs.sort(key=lambda s: s.name)
         _register_batch(ep_specs)
 
@@ -1494,6 +1629,14 @@ def discover_plugins(
                     notes_out.append(msg)
                 if failures_out is not None:
                     failures_out.append(msg)
+                _diagnose(
+                    PluginDiagnostic(
+                        name=target_str,
+                        origin="local_opt_in",
+                        state="failed",
+                        reason=f"{type(exc).__name__}: {exc}",
+                    )
+                )
         _register_batch(local_specs)
 
     collected.sort(key=lambda s: (_ORIGIN_ORDER.get(s.origin, 99), s.name))
@@ -1524,6 +1667,8 @@ def _is_spec_enabled(
     disabled_names: Collection[str] | None,
 ) -> bool:
     if disabled_names and spec.name in disabled_names:
+        return False
+    if is_plugin_disabled_by_config(spec.name):
         return False
     if enabled_names is not None:
         return spec.name in enabled_names
@@ -1635,6 +1780,8 @@ def run_post_scan_plugins(
     if disc_failures:
         _mark_report_plugin_incomplete(report)
     executed: list[str] = []
+    failed: list[str] = []
+    findings_by_plugin: dict[str, int] = {}
     collected_findings: list[RawCandidateFinding] = []
 
     for spec in specs:
@@ -1671,10 +1818,12 @@ def run_post_scan_plugins(
             executed.append(spec.name)
             collected_findings.extend(staged_findings)
             exec_notes.extend(staged_notes)
+            findings_by_plugin[spec.name] = len(staged_findings)
         except Exception as exc:
             if strict_plugins:
                 raise
             _mark_report_plugin_incomplete(report)
+            failed.append(spec.name)
             exec_notes.append(
                 f"Plugin '{spec.name}' ({spec.origin}) failed during post-scan check and was "
                 f"isolated: {type(exc).__name__}: {exc}"
@@ -1688,6 +1837,8 @@ def run_post_scan_plugins(
         executed_plugins=executed,
         findings=collected_findings,
         notes=exec_notes,
+        failed_plugins=failed,
+        findings_by_plugin=findings_by_plugin,
     )
 
 

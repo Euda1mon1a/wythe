@@ -30,9 +30,11 @@ from app.adapters.base import (
 from app.adapters.epistemic_confabulation import evaluate_epistemic_confabulation
 from app.adapters.legacy_snapshot_bridge import apply_legacy_snapshot_bridge
 from app.adapters.plugin_registry import (
+    PluginDiagnostic,
     PluginStackProfileSpec,
     collect_enabled_plugin_rules,
     collect_enabled_plugin_stack_profiles,
+    configured_disabled_plugins,
     discover_plugins,
     get_active_stratum_artifacts,
     register_plugin_tier_adapters,
@@ -56,6 +58,7 @@ from app.schemas.atlas import (
 )
 from app.services.gate_service import evaluate_findings_and_gate
 from app.services.governance_service import list_rulings
+from app.services.plugin_inventory import build_plugin_runs
 from app.services.portable_config_service import (
     load_target_governance_allowlist,
     load_target_governance_overrides,
@@ -232,6 +235,7 @@ class _CachedStaticExtraction:
     chains: list[EndToEndChain]
     raw_findings: list[RawCandidateFinding]
     notes: list[str]
+    manipulator_executed: tuple[str, ...] = ()
 
 
 _EXTRACTION_CACHE: OrderedDict[tuple[object, ...], _CachedStaticExtraction] = OrderedDict()
@@ -812,6 +816,7 @@ def run_target_scan(
     strict_artifact_plugins = bool(active_artifacts)
     plugin_load_notes: list[str] = []
     plugin_failures: list[str] = []
+    plugin_diagnostics: list[PluginDiagnostic] = []
     disc_kw: dict[str, object] = {
         "repo_root": repo_root,
         "allow_local_plugins": allow_local_plugins,
@@ -819,8 +824,11 @@ def run_target_scan(
         "strict_plugins": strict_artifact_plugins,
         "notes_out": plugin_load_notes,
     }
-    if "failures_out" in inspect.signature(discover_plugins).parameters:
+    disc_params = inspect.signature(discover_plugins).parameters
+    if "failures_out" in disc_params:
         disc_kw["failures_out"] = plugin_failures
+    if "diagnostics_out" in disc_params:
+        disc_kw["diagnostics_out"] = plugin_diagnostics
     discovered_specs = discover_plugins(**disc_kw)  # type: ignore[arg-type]
     registry = build_default_registry()
     reg_kw: dict[str, object] = {
@@ -911,6 +919,7 @@ def run_target_scan(
         tuple(local_plugin_modules or ()),
         tuple(plugin_load_notes),
         bool(plugin_failures),
+        tuple(sorted(configured_disabled_plugins())),
         *artifact_sig,
     )
     clean_override_sha = (source_commit_override or "").strip()
@@ -965,9 +974,11 @@ def run_target_scan(
         else None
     )
 
+    manipulator_executed: list[str] = []
     cached = _EXTRACTION_CACHE.get(cache_key) if cache_key is not None else None
     if cached is not None and cache_key is not None:
         _EXTRACTION_CACHE.move_to_end(cache_key)
+        manipulator_executed = list(cached.manipulator_executed)
         commit_sha = cached.commit_sha
         obs_source = cached.obs_source
         coverage_complete = cached.coverage_complete
@@ -980,7 +991,7 @@ def run_target_scan(
         with policy_tokens_scope(enabled_tokens):
             truth_res = t_adapter.extract(repo_root, target.backend_subdir, pg_dsn=pg_dsn)
             manip_res = m_adapter.extract(repo_root, target.backend_subdir, truth_res)
-            run_manipulator_plugins(
+            manipulator_executed = run_manipulator_plugins(
                 repo_root,
                 target.backend_subdir,
                 manip_res,
@@ -1092,6 +1103,7 @@ def run_target_scan(
                 chains=[c.model_copy(deep=True) for c in chains],
                 raw_findings=copy.deepcopy(raw_findings),
                 notes=list(scan_notes),
+                manipulator_executed=tuple(manipulator_executed),
             )
             while len(_EXTRACTION_CACHE) > _EXTRACTION_CACHE_MAX:
                 _EXTRACTION_CACHE.popitem(last=False)
@@ -1270,7 +1282,7 @@ def run_target_scan(
         report.findings = findings
         report.gate = gate
 
-    attach_zoom1_stratum_badges(
+    badge_executed = attach_zoom1_stratum_badges(
         repo_root,
         report,
         plugins=discovered_specs,
@@ -1290,6 +1302,16 @@ def run_target_scan(
         )
         report.findings = findings
         report.gate = gate
+
+    report.plugin_runs = build_plugin_runs(
+        discovered_specs,
+        plugin_diagnostics,
+        manipulator_executed=manipulator_executed or (),
+        post_scan_execs=[zoom1_post_exec, stratum_post_exec],
+        badge_executed=badge_executed or (),
+        findings=report.findings,
+        strict=strict_artifact_plugins,
+    )
 
     post_scan_check = _inv_svc.capture_scan_input_state(session, target)
     if post_scan_check == pre_scan_state:
