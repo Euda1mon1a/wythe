@@ -23,6 +23,7 @@ import re
 import sys
 import sysconfig
 import threading
+import unicodedata
 import urllib.parse
 import urllib.request
 from collections.abc import Callable, Collection, Iterator, Mapping, Sequence
@@ -100,6 +101,26 @@ def normalize_plugin_name(name: str) -> str:
     """Fold `compiler_ir`, `Compiler-IR` and `wythe-plugin-compiler-ir` to one comparable key."""
     folded = _PLUGIN_NAME_FOLD_RE.sub("-", str(name).strip().lower()).strip("-")
     return folded.removeprefix(_PLUGIN_DIST_PREFIX)
+
+
+# Names, paths and errors of plugins that were refused come from package metadata and
+# directory names that the scanned repository can plant. Control (Cc) and format (Cf, incl.
+# bidi overrides) characters, line/paragraph separators, surrogates and private-use
+# characters can rewrite a terminal or disguise text in Markdown and the GUI (#148 review).
+_UNSAFE_TEXT_CATEGORIES = frozenset({"Cc", "Cf", "Cs", "Co", "Zl", "Zp"})
+_LINE_BREAK_CHARS = frozenset("\t\n\r\u2028\u2029")
+
+
+def display_safe_text(text: object, limit: int | None = None) -> str:
+    """Drop characters that can rewrite a terminal or disguise text; line breaks become spaces."""
+    out = []
+    for ch in "" if text is None else str(text):
+        if ch in _LINE_BREAK_CHARS:
+            out.append(" ")
+        elif unicodedata.category(ch) not in _UNSAFE_TEXT_CATEGORIES:
+            out.append(ch)
+    cleaned = "".join(out)
+    return cleaned if limit is None else cleaned[:limit]
 
 
 def parse_plugin_name_list(raw: str | Sequence[str] | None) -> frozenset[str]:
@@ -1523,9 +1544,10 @@ def discover_plugins(
                     ep, repo_root=repo_root
                 )
                 if not trusted_ok:
+                    untrusted_reason = display_safe_text(untrusted_reason, 600)
                     blocked_msg = (
-                        f"Plugin '{ep.name}' (entry_point) blocked under allow_local_plugins=False: "
-                        f"{untrusted_reason}."
+                        f"Plugin '{display_safe_text(ep.name, 200)}' (entry_point) blocked under "
+                        f"allow_local_plugins=False: {untrusted_reason}."
                     )
                     if notes_out is not None:
                         notes_out.append(blocked_msg)
@@ -1583,9 +1605,10 @@ def discover_plugins(
             except Exception as exc:
                 if strict_plugins:
                     raise
-                msg = (
+                msg = display_safe_text(
                     f"Plugin '{ep.name}' (entry_point) failed to load and was isolated: "
-                    f"{type(exc).__name__}: {exc}"
+                    f"{type(exc).__name__}: {exc}",
+                    1000,
                 )
                 if notes_out is not None:
                     notes_out.append(msg)
@@ -1621,9 +1644,10 @@ def discover_plugins(
             except Exception as exc:
                 if strict_plugins:
                     raise
-                msg = (
+                msg = display_safe_text(
                     f"Plugin '{target_str}' (local_opt_in) failed to load and was isolated: "
-                    f"{type(exc).__name__}: {exc}"
+                    f"{type(exc).__name__}: {exc}",
+                    1000,
                 )
                 if notes_out is not None:
                     notes_out.append(msg)

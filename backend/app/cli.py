@@ -25,6 +25,7 @@ from app.adapters.plugin_registry import (
     disabled_plugins_scope,
     discover_plugins,
     dispatch_plugin_cli_subcommand,
+    display_safe_text,
     get_active_stratum_artifacts,
     run_plugin_companion_handlers,
     set_cli_disabled_plugins,
@@ -476,7 +477,7 @@ def _print_report_summary(report) -> None:
                 f"    - {row.rule_code} [{row.tier:<10}] {row.observed_count}{ceil_str} ({row.status}) :: {row.title}"
             )
     for note in getattr(report, "scan_notes", []) or []:
-        print(f"  Note                     : {note}")
+        print(f"  Note                     : {display_safe_text(note)}")
 
 
 def _commit_label(report) -> str:
@@ -1726,7 +1727,7 @@ def _main(argv: list[str] | None = None) -> int:
                 )
                 print(f"  Base Graph     : {diff_rep.base_graph_status} ({diff_rep.base_commit[:12]})")
                 for note in diff_rep.analysis_notes:
-                    print(f"  Note           : {note}")
+                    print(f"  Note           : {display_safe_text(note)}")
                 if args.json_out:
                     _write_json_file(args.json_out, diff_rep.model_dump_json(indent=2))
                 if args.sarif_out:
