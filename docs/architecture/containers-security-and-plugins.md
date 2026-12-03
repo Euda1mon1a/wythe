@@ -1,4 +1,4 @@
-# Containers, Security Workflows & Plugin Architecture (`v0.2.9`)
+# Containers, Security Workflows & Plugin Architecture (`v0.2.11`)
 
 This document explains why Wythe inspects container and Kubernetes **source blueprints** (`Dockerfile`/`.docker/`, `.dockerignore`, `compose.yaml`/`docker-compose.*.yml`, and Kubernetes manifests) rather than sealed OCI image tarballs, how **Stage 1 (`tach` + Wythe)** hands off to **Stage 2 (`Syft` + `Trivy`)** in CI across Blue, Red, and Purple workflows, and how Wythe's extension system (`wythe.plugins`, `tach.toml` bridge, and OpenLineage export across CLI, HTTP, MCP, and WebGL UI) operates without executing untrusted repository code.
 
@@ -229,7 +229,7 @@ protocols simultaneously on one plugin object:
   `StackProfile` catalog when uninstalled.
 - **Dynamic rules, MCP tools, CLI subcommands & companions**:
   Plugins may declare `PluginRuleSpec` rows (honoring DB `RulePolicy`
-  overrides without altering core's 19 seeded rules), `full`-slice
+  overrides without altering core's 26 seeded rules), `full`-slice
   `PluginMcpToolSpec` tools (never overriding core tools and never
   expanding the 4-tool `< 2,000 B` `slm` slice), `cli_subcommands`
   (`wythe watch-solver`), and `companion_handlers` (`wythe companion

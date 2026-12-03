@@ -1,4 +1,4 @@
-# Wythe User Guide (`v0.2.9`)
+# Wythe User Guide (`v0.2.11`)
 
 **Wythe** (**Why `?` → Therefore `∴`**) audits full-stack repositories around three architectural invariants:
 
@@ -13,7 +13,7 @@
 Launch the single-port API and 3D/2D WebGL viewer with zero Node.js runtime on the target machine:
 
 ```bash
-# Scan and serve any local repository (uses --profile auto across 38 stack profiles)
+# Scan and serve any local repository (uses --profile auto across 40 stack profiles)
 uvx "wythe[treesitter]" serve /path/to/repo --host 127.0.0.1 --port 8780
 ```
 
@@ -22,7 +22,7 @@ uvx "wythe[treesitter]" serve /path/to/repo --host 127.0.0.1 --port 8780
 - **Gate Verdicts (`PASS`, `FAIL`, `INCOMPLETE`):**
   - `PASS`: Blocking rules have `0` violations above active ratchet ceilings, and all active stack tiers are covered.
   - `FAIL`: At least one enabled blocking rule exceeds `0` (in `--strict` mode) or exceeds its `.wythe/governance.json` ratchet ceiling.
-  - `INCOMPLETE`: `coverage_complete=False` (for example `no-truth` or `no-manipulator` placeholder tiers on unsupported persistence or frontend-only scans, or an un-reconstructable diff base). `INCOMPLETE` never masquerades as `PASS` and exits with code `2` in CLI gate/diff runs.
+  - `INCOMPLETE`: `coverage_complete=False` (for example `no-truth` or `no-manipulator` placeholder tiers on unsupported persistence or frontend-only scans, an un-reconstructable diff base, or an installed plugin that the trust check blocked). `INCOMPLETE` never masquerades as `PASS` and exits with code `2` in CLI gate/diff runs.
 
 ---
 
@@ -202,7 +202,7 @@ wythe security ownership /path/to/repo \
   --record record --principal user.id --json ownership-evidence.json
 ```
 
-**Diff & deletion semantics:** `wythe diff` traverses the `--base` commit and current tree separately in an isolated temporary directory without executing target code. Removed nodes retain their base-commit callers and dependencies, renames include both paths, and an unavailable/un-reconstructable base exits `2` (`INCOMPLETE`). Passing on changed lines never certifies safe code deletion.
+**Diff & deletion semantics:** `wythe diff` traverses the `--base` commit and current tree separately in an isolated temporary directory without executing target code. Removed nodes retain their base-commit callers and dependencies, renames include both paths, and an unavailable/un-reconstructable base exits `2` (`INCOMPLETE`). New findings are a multiset difference: a finding is new only when the current tree has more copies of it than the base (same rule, node, target node, file and title). Moved code does not re-report old findings, and a caller broken by a deletion is reported even though its file did not change. A `PASS` never certifies safe code deletion.
 
 ---
 
