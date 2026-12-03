@@ -458,14 +458,14 @@ def test_108_healthz_version_hook_lockup_and_drawer_provenance_contracts(isolate
         hz = client.get("/healthz")
         assert hz.status_code == 200
         assert hz.json()["status"] == "ok"
-        assert hz.json()["version"] == "0.2.10"
+        assert hz.json()["version"] == "0.2.11"
 
     use_atlas = (REPO_ROOT / "frontend/src/hooks/useAtlas.ts").read_text(encoding="utf-8")
     wythe_mark = (REPO_ROOT / "frontend/src/components/WytheMark.tsx").read_text(encoding="utf-8")
     page_tsx = (REPO_ROOT / "frontend/src/app/page.tsx").read_text(encoding="utf-8")
     drawer_tsx = (REPO_ROOT / "frontend/src/components/AskWytheDrawer.tsx").read_text(encoding="utf-8")
 
-    assert "useWytheVersion" in use_atlas and "getHealthz" in use_atlas and "'0.2.10'" in use_atlas
+    assert "useWytheVersion" in use_atlas and "getHealthz" in use_atlas and "'0.2.11'" in use_atlas
     assert "WytheBrandLockup" in wythe_mark and "tabIndex={0}" in wythe_mark
     assert "Escape" in wythe_mark and "text-slate-100" in wythe_mark and "bg-slate-900" in wythe_mark
     assert "border-slate-700" in wythe_mark

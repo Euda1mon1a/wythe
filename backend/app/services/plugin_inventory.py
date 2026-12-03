@@ -8,7 +8,6 @@ from __future__ import annotations
 
 import importlib.metadata
 import re
-import unicodedata
 from collections.abc import Iterable, Sequence
 from pathlib import Path
 
@@ -26,6 +25,7 @@ from app.adapters.plugin_registry import (
     WythePluginSpec,
     configured_disabled_plugins,
     discover_plugins,
+    display_safe_text,
     is_plugin_disabled_by_config,
     normalize_plugin_name,
 )
@@ -69,22 +69,14 @@ def describe_adds(spec: WythePluginSpec) -> list[str]:
 
 
 # Names, versions and reasons of plugins that were NOT loaded come from package metadata that
-# may be planted by the scanned repository. Never build a shell command from them, and strip
-# terminal control characters and Markdown backticks before display (#148 review).
-# Control (Cc), format incl. bidi overrides (Cf), separators (Zl, Zp), surrogates and
-# private-use characters can disguise text in terminals, Markdown and the GUI.
-_UNSAFE_CATEGORIES = frozenset({"Cc", "Cf", "Cs", "Co", "Zl", "Zp"})
+# may be planted by the scanned repository. Never build a shell command from them; strip
+# unsafe characters (see display_safe_text) and Markdown backticks before display (#148 review).
 _MARKDOWN_SPECIAL_RE = re.compile(r"([\\*_\[\]<>()#|!~])")
 _PLAIN_PACKAGE_NAME_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$")
 
 
 def _clean(text: str | None, limit: int = 600) -> str:
-    kept = (
-        ch
-        for ch in (text or "")
-        if ch != "`" and unicodedata.category(ch) not in _UNSAFE_CATEGORIES
-    )
-    return "".join(kept)[:limit]
+    return display_safe_text((text or "").replace("`", ""), limit)
 
 
 def _md_escape(text: str) -> str:

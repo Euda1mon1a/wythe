@@ -244,3 +244,36 @@ def test_untrusted_plugin_metadata_never_becomes_a_command_or_terminal_escape(
     assert "\x1b" not in markdown and "\u202e" not in markdown
     assert "[click](http:evil)" not in markdown  # escaped, so it cannot render as a link
     assert "\\[click\\]" in markdown
+
+
+def test_scan_notes_from_a_planted_plugin_cannot_rewrite_the_terminal(
+    db_session: Session,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    """A repo-planted plugin's name and path reach scan notes and the CLI summary, cleaned."""
+    from app.cli import _print_report_summary
+
+    unsafe = ("\x1b", "\u202e", "\u2028", "\x07")
+    site = tmp_path / "site\x1b]0;owned\x07\u202e"
+    dist_info = site / "planted-0.1.dist-info"
+    dist_info.mkdir(parents=True)
+    (dist_info / "METADATA").write_text("Metadata-Version: 2.1\nName: planted\nVersion: 0.1\n")
+    (dist_info / "entry_points.txt").write_text(
+        "[wythe.plugins]\nplanted\x1b[2Jx = planted_mod:PLUG\n"
+    )
+    monkeypatch.syspath_prepend(str(site))
+    target = _tiny_target(db_session, tmp_path, "planted-notes")
+
+    report = run_target_scan(db_session, target, strict_gate=True, persist_snapshot=False)
+    assert report.gate.verdict == "INCOMPLETE"
+    blocked_notes = [n for n in report.scan_notes if "blocked under allow_local_plugins" in n]
+    assert blocked_notes and all(n.startswith("Plugin 'planted") for n in blocked_notes)
+    dumped = json.dumps(report.model_dump(mode="json"), ensure_ascii=False)
+    assert not any(ch in dumped for ch in unsafe)
+
+    _print_report_summary(report)
+    printed = capsys.readouterr()
+    assert "planted" in printed.out and "planted" in printed.err
+    assert not any(ch in printed.out + printed.err for ch in unsafe)

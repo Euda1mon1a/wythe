@@ -43,7 +43,7 @@ export const atlasKeys = {
   profiles: ['stack-profiles'] as const,
 };
 
-export const WYTHE_STATIC_VERSION = '0.2.10';
+export const WYTHE_STATIC_VERSION = '0.2.11';
 
 export function useWytheVersion() {
   return useQuery({

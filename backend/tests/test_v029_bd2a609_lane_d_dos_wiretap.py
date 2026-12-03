@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import ast
-import gc
 import json
 import struct
 import time
@@ -83,24 +82,6 @@ def _build_bplist_with_0x1f_int(fill_byte: int = 0xFF) -> bytes:
     offset_table = b"".join(struct.pack(">I", off) for off in offsets)
     trailer = struct.pack(">6xBBQQQ", 4, 1, len(objects), 0, cur)
     return header + b"".join(body_parts) + offset_table + trailer
-
-
-
-@pytest.fixture(autouse=True)
-def _no_gc_pause_inside_timing_guards():
-    """Keep garbage collection out of this module's wall-clock guards.
-
-    The guards bound algorithms (an exponential or cubic blowup would take seconds). A full
-    collection of the test session's heap at this point costs about 100 ms locally and about
-    300 ms on shared CI runners, enough to fail a 25-50 ms budget whenever it lands inside a
-    timed call. Collect first, then keep GC off for the test.
-    """
-    gc.collect()
-    gc.disable()
-    try:
-        yield
-    finally:
-        gc.enable()
 
 
 def test_p0_3_dockerfile_env_arg_billion_laughs_capped_fast(tmp_path: Path) -> None:

@@ -1580,7 +1580,7 @@ def test_f04_t2_diff_symlink_json_or_sarif_output_fails_closed(
 def test_f16_t1_cli_version_flag_outputs_current_version(e2e_env: dict[str, Any]) -> None:
     rc_in, out_in, err_in = run_cli(["--version"])
     assert rc_in == 0, err_in
-    assert "0.2.10" in out_in
+    assert "0.2.11" in out_in
 
     rc_sub, out_sub, err_sub = run_cli_subprocess(
         ["--version"],
@@ -1590,7 +1590,7 @@ def test_f16_t1_cli_version_flag_outputs_current_version(e2e_env: dict[str, Any]
         },
     )
     assert rc_sub == 0, err_sub
-    assert "0.2.10" in out_sub
+    assert "0.2.11" in out_sub
 
 
 def test_f16_t1_cli_help_lists_subcommands() -> None:
