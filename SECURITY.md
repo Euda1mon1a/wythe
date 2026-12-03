@@ -116,8 +116,8 @@ for complete specifications and exit codes.
   and roll back in-place report mutations if a plugin raises.
 - **Optional companion plugins (`agent-harness`, `cpsat`,
   `solver-chronicle`):** Core `wythe` ships zero domain-specific
-  rules or solver dependencies (`MCP_TOOLS` = 10, `MCP_SLM_TOOLS` = 4
-  `< 2,000` bytes, seeded `RulePolicy` = 19). When optional
+  rules or solver dependencies (`MCP_TOOLS` = 11, `MCP_SLM_TOOLS` = 4
+  `< 2,000` bytes, seeded `RulePolicy` = 26). When optional
   `wythe.plugins` packages are installed or opted in via CLI:
   - **Passive non-execution & containment:** `wythe-plugin-agent-harness`
     (`AGENT-001..003`), `wythe-plugin-cpsat` (`Zoom 2` lattice and
@@ -179,6 +179,24 @@ for complete specifications and exit codes.
     `committed_unacknowledged` states explicitly prohibit blind write
     retries before settlement; `target_code_executed: false` and
     `automated_security_audit: false` always hold.
+
+### Git and governance inputs from the scanned repository
+
+- **Hardened Git (`safe_git`):** Wythe spawns `git` only through
+  `app/core/safe_git.py`. It turns off repository-controlled execution
+  settings (`core.fsmonitor`, `core.hooksPath`, `diff.external`, `core.pager`,
+  `filter.*`, `gpg.*` and others), ignores global and system Git config, and
+  rejects `.git` symlinks, worktree back-pointers, alternates and unsafe
+  repository config before `git` runs.
+- **Governance from a trusted ref (`--trusted-config-ref`):** A pull request
+  can edit its own `.wythe/governance.json` to raise ratchet ceilings or turn
+  rules off. `wythe gate --trusted-config-ref <ref>` and
+  `wythe sync-config --trusted-config-ref <ref>` read the bundle from that
+  commit (for example the base branch) instead of the working tree. With
+  governance hydration on, the GitHub Action passes the base ref on every
+  event except a push to the default branch. Imported
+  overrides apply to that one target only, and bundle reads and writes refuse
+  symlinks (`O_NOFOLLOW`).
 
 ### Hardware-isolated read-only scanning of untrusted repositories
 
@@ -247,10 +265,23 @@ for complete specifications and exit codes.
 - **Bind boundary:** Bind `wythe serve` only to `127.0.0.1` or an
   ACL-restricted single-owner Tailnet. Never bind `0.0.0.0` on untrusted LANs or
   expose the server to the public internet.
+- **Host allowlist:** A request whose `Host` header is not a loopback host or
+  the bound `--host` gets `400`, which keeps DNS-rebinding pages away from the
+  unauthenticated API. To reach the
+  server over a Tailnet, list its address and name in `WYTHE_ALLOWED_HOSTS` or
+  `--allowed-hosts` (comma-separated exact hosts, `*.suffix` wildcards, CIDR
+  ranges, or `tailnet`). Prefer exact hosts: `tailnet` admits every `.ts.net`
+  name and every address in Tailscale's shared CGNAT range.
+- **Browser CSRF checks:** `POST`, `PUT`, `PATCH` and `DELETE` requests get
+  `403` when they carry a form or `text/plain` `Content-Type`, a cross-site
+  `Sec-Fetch-Site`, or an untrusted `Origin`. A browser request must also show
+  a verified same-origin or CORS `Origin`, the `X-Wythe-Client` header, or a
+  JSON body. The CLI sends `X-Wythe-Client: 1`.
 - **Loopback SSE viewport choreography & plain-text sanitization:**
   `/api/v1/viewport/command`, `/api/v1/viewport/state`, and
   `/api/v1/viewport/events` (`wythe_focus_camera`, `wythe_camera_tour`)
-  use a bounded 64-event in-memory ring buffer scoped by `target_slug`
+  use a bounded 64-event SQLite ring buffer (`viewport_bus.sqlite3`,
+  WAL mode, shared across processes) scoped by `target_slug`
   and optional `session_id` without mutating repositories or scan
   digests. Raw numeric camera coordinates, `<script>`/`<iframe>` tags,
   inline `on*=` handlers, and `javascript:`/`data:text/html` URIs are
