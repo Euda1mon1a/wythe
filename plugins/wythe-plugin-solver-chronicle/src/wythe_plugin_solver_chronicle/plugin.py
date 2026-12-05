@@ -6,9 +6,8 @@ import json
 from collections.abc import Callable
 from pathlib import Path
 from typing import Any, ClassVar, Final
-from uuid import uuid4
 
-from app.schemas.atlas import TruthAtlasReport, validate_semantic_atlas_id
+from app.schemas.atlas import TruthAtlasReport
 from app.services.mcp_service import _resolve_target_for_mcp
 from app.services.scanner_service import run_target_scan
 from wythe_plugin_solver_chronicle.log_parser import (
@@ -19,13 +18,11 @@ from wythe_plugin_solver_chronicle.log_parser import (
     parse_cp_solver_response_file,
     read_safe_companion_text,
 )
-from wythe_plugin_solver_chronicle.stage_map import StageTracker
 from wythe_plugin_solver_chronicle.synthesizer import (
     build_chronicle_permalink,
     build_chronicle_viewport_command,
     publish_chronicle_to_viewport,
     serialize_chronicle_payload,
-    synthesize_mapped_chronicle,
     synthesize_solver_chronicle,
 )
 
@@ -70,15 +67,11 @@ MCP_SOLVER_CHRONICLE_DEFINITION: Final[dict[str, Any]] = {
                 "type": "string",
                 "description": "Optional repository-contained solution-callback JSONL stream path.",
             },
-            "stage_map_path": {
-                "type": "string",
-                "description": "Optional repository-contained stage map for one application log.",
-            },
             "phase_index": {
                 "type": "integer",
                 "minimum": 0,
-                "maximum": 31,
-                "description": "Optional zero-based phase focus in the supplied timeline.",
+                "maximum": 5,
+                "description": "Optional phase focus override (0=`1.Load` .. 5=`6.Render`).",
             },
             "publish_viewport": {
                 "type": "boolean",
@@ -113,7 +106,6 @@ _STRING_ARG_KEYS: Final[tuple[str, ...]] = (
     "cp_model_proto_path",
     "cp_solver_response_path",
     "telemetry_jsonl_path",
-    "stage_map_path",
     "timeline_id",
     "session_id",
     "profile",
@@ -150,7 +142,7 @@ def handle_mcp_solver_chronicle(session: Any, args: dict[str, Any]) -> str:
     profile = str(args.get("profile") or "auto")
     target = _resolve_target_for_mcp(session, args.get("target"), profile=profile)
     repo_root = Path(target.repo_path).resolve()
-    report = None if args.get("stage_map_path") else run_target_scan(session, target, strict_gate=True, persist_snapshot=False)
+    report = run_target_scan(session, target, strict_gate=True, persist_snapshot=False)
 
     proto: CpModelProtoSummary | None = None
     if args.get("cp_model_proto_path"):
@@ -162,11 +154,6 @@ def handle_mcp_solver_chronicle(session: Any, args: dict[str, Any]) -> str:
             args["cp_solver_response_path"], repo_root=repo_root
         )
 
-    tracker = None
-    if args.get("stage_map_path"):
-        if not (args.get("solve_log_path") or args.get("solve_log_text")):
-            raise ValueError("A stage map needs a solve log.")
-        tracker = StageTracker.from_file(args["stage_map_path"], repo_root)
     inc_parser = IncrementalSolverLogParser()
     if resp is not None:
         inc_parser.apply_response_summary(resp)
@@ -176,25 +163,23 @@ def handle_mcp_solver_chronicle(session: Any, args: dict[str, Any]) -> str:
             inc_parser.feed_telemetry_jsonl_line(tline)
     if args.get("solve_log_path"):
         l_text = read_safe_companion_text(args["solve_log_path"], repo_root=repo_root)
-        for line in l_text.splitlines():
-            (tracker.feed_line if tracker else inc_parser.feed_line)(line)
+        inc_parser.feed_lines(l_text.splitlines())
     if args.get("solve_log_text"):
-        for line in str(args["solve_log_text"]).splitlines():
-            (tracker.feed_line if tracker else inc_parser.feed_line)(line)
+        inc_parser.feed_lines(str(args["solve_log_text"]).splitlines())
 
     has_runtime = any(
         bool(args.get(k))
         for k in ("solve_log_path", "solve_log_text", "cp_solver_response_path", "telemetry_jsonl_path")
     )
-    if tracker is not None:
-        timeline_id = validate_semantic_atlas_id(args.get("timeline_id") or f"chron-{uuid4().hex}", field_name="timeline_id")
-        synthesis = synthesize_mapped_chronicle(tracker, target_slug=target.slug, timeline_id=timeline_id, phase_index=raw_phase)
-    else:
-        assert report is not None
-        synthesis = synthesize_solver_chronicle(
-            repo_root, report, session=inc_parser.snapshot() if has_runtime else None,
-            proto=proto, response=resp, timeline_id=args.get("timeline_id"), phase_index=raw_phase,
-        )
+    synthesis = synthesize_solver_chronicle(
+        repo_root,
+        report,
+        session=inc_parser.snapshot() if has_runtime else None,
+        proto=proto,
+        response=resp,
+        timeline_id=args.get("timeline_id"),
+        phase_index=raw_phase,
+    )
 
     vp_seq: int | None = None
     if publish_vp:

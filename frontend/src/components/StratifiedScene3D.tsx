@@ -1,8 +1,6 @@
 'use client';
 
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import ChronicleRunTrace from './ChronicleRunTrace';
-import type { ChronicleTimeline } from '@/api/atlas';
 import { Bot, Copy, Crosshair, Maximize2, Minimize2, Pause, Play, Sparkles, X } from 'lucide-react';
 import * as THREE from 'three';
 import { OrbitControls } from 'three/examples/jsm/controls/OrbitControls.js';
@@ -99,7 +97,6 @@ interface StratifiedScene3DProps {
   agentHaltedReason?: string | null;
   agentCaption?: string;
   agentTimelineItems?: NormalizedTimelineItem[];
-  agentChronicle?: ChronicleTimeline | null;
   agentTimelineStepIndex?: number;
   agentTimelinePlaying?: boolean;
   agentPermalinkHash?: string;
@@ -289,7 +286,6 @@ export function StratifiedScene3D({
   agentHaltedReason = null,
   agentCaption = '',
   agentTimelineItems = [],
-  agentChronicle,
   agentTimelineStepIndex = 0,
   agentTimelinePlaying = false,
   agentPermalinkHash = '',
@@ -1638,14 +1634,9 @@ export function StratifiedScene3D({
     }
   }, [whatsThisRequest, triggerWhatsThisSnapshot]);
 
-  const runTrace = isFullscreen && agentChronicle?.input_mode && agentTimelineItems.length > 0 ? (
-    <ChronicleRunTrace items={agentTimelineItems} active={agentTimelineStepIndex} timeline={agentChronicle}
-      onStep={onStepAgentTimeline} graphics={!webglUnavailable} />
-  ) : null;
   if (webglUnavailable) {
     return (
       <div className="flex h-[34rem] flex-col items-center justify-center border border-slate-800 bg-slate-950 p-8 text-center">
-        {runTrace}
         <p className="font-mono text-xs uppercase tracking-widest text-amber-400">WebGL Unavailable</p>
         <p className="mt-2 max-w-md text-sm text-slate-300">
           Hardware 3D context could not be initialized in this browser environment. Switch to{' '}
@@ -1825,7 +1816,7 @@ export function StratifiedScene3D({
       </div>
 
       {/* Agent Co-Navigation HUD Pill & Tour / Chronicle Timeline Scrubber (#86 / #88) */}
-      <div className={`absolute right-4 top-4 z-10 flex max-w-md flex-col items-end gap-2 font-mono text-xs ${runTrace ? 'max-h-[calc(100%_-_2rem)] w-[calc(100%_-_2rem)] overflow-y-auto' : ''}`}>
+      <div className="absolute right-4 top-4 z-10 flex max-w-md flex-col items-end gap-2 font-mono text-xs">
         {onToggleAgentFollow && (
           <div className="flex flex-wrap items-center gap-1.5 border border-slate-700 bg-slate-950/95 px-2.5 py-1.5 shadow-xl backdrop-blur">
             <button
@@ -1915,8 +1906,7 @@ export function StratifiedScene3D({
 
         {(agentCaption || agentHaltedReason || agentTimelineItems.length > 0) && (
           <div className="w-full border border-teal-500/45 bg-slate-950/95 p-2.5 text-slate-200 shadow-2xl backdrop-blur">
-            {runTrace}
-            {agentCaption && !runTrace && (
+            {agentCaption && (
               <div aria-live="polite" className="font-sans text-[11px] leading-snug text-slate-100">
                 {agentCaption}
               </div>

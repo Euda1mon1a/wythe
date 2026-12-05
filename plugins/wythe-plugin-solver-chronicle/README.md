@@ -24,31 +24,3 @@ Optional companion plugin (`importlib.metadata.entry_points(group="wythe.plugins
 ## Epistemic & Security Boundary
 
 Strictly passive/read-only: `wythe-plugin-solver-chronicle` never imports or executes target repository code or solvers, enforces non-symlink regular-file and `is_relative_to` containment on companion inputs, and keeps `Z=0` `wythe gate` `content_digest` values invariant.
-
-## Follow an application's stages
-
-For a single run, map the application's own log markers to the steps an operator recognizes. A stage map reads the log directly and opens **Follow a solve** in the native viewer. The publisher can start before a repository scan finishes. This path retains log line numbers and leading ISO timestamps. Captions use the map's text and recognized solver measurements.
-
-Save a JSON file inside the target repository, for example `stages.json`.
-
-```json
-{
-  "stages": [
-    {"key":"inputs", "label":"Read inputs", "tier":"truth", "finish":"Inputs loaded"},
-    {"key":"routes", "label":"Choose routes", "tier":"manipulate",
-     "start":"Planning routes", "finish":"Routes chosen", "solver_log":true,
-     "metrics":{"Routes":"Routes chosen = {value}"}},
-    {"key":"save", "label":"Save the plan", "tier":"truth", "finish":"Plan committed"},
-    {"key":"check", "label":"Check the saved copy", "tier":"truth",
-     "finish":"Comparison passed", "fail":"Comparison failed"}
-  ]
-}
-```
-
-For a recording, run `wythe watch-solver TARGET --stage-map stages.json --log run.log --once --publish-viewport`. For a running job, pipe its output to `wythe watch-solver TARGET --stage-map stages.json --stdin --follow --publish-viewport`. Open the printed viewer permalink. The MCP tool accepts the same file as `stage_map_path` alongside `solve_log_path` or `solve_log_text`.
-
-- Give each watch one run's stream. Use `--session-id` to address a particular viewer session and `--timeline-id` to choose a repeatable name. Runtime CLI invocations generate a unique name by default.
-- Each of up to 32 stages has a unique key, label, tier and at least one case-sensitive literal marker. The optional `description` explains the handoff. Optional metric templates capture a numeric value between literal text. A missing marker leaves the stage unobserved. A `solver_log` stage starts collecting its own CP-SAT scores and bounds at its start marker.
-- The packet moves to the latest observed stage. Clicking a stage, playing a replay and following live input share the same timeline. Reduced-motion users can step directly through the stages. The selected stage and its evidence also work in text.
-- With `--follow --publish-viewport`, the terminal prints the link as soon as the viewer opens the run, even while the application is quiet. With `--json`, stdout holds one final document.
-- File follow waits through quiet searches. Use `--follow-timeout SECONDS` for an idle limit. For an application trace, the final stage's finish marker or a stage failure ends file follow after the available input has drained. A pipe drains to EOF, including result fields that follow a solver's terminal status.

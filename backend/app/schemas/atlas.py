@@ -1510,7 +1510,6 @@ class TourKeyframe(StrictSchema):
 
 
 class ChronicleFrame(StrictSchema):
-    evidence: Literal["observed", "source", "unobserved"] | None = None
     phase_index: int = Field(ge=0, le=64)
     phase_key: str = Field(min_length=1, max_length=64)
     phase_label: str = Field(min_length=1, max_length=120)
@@ -1597,7 +1596,6 @@ def _clean_strict_identifier(
 
 
 class ChronicleTimeline(StrictSchema):
-    input_mode: Literal["live", "replay", "source", "ended"] | None = None
     timeline_id: str = Field(min_length=1, max_length=64)
     target_slug: str = Field(min_length=1, max_length=64)
     title: str = Field(default="", max_length=160)

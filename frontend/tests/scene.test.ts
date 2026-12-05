@@ -30,7 +30,6 @@ import {
   computeSmartDenseSalience,
   createInitialAgentCameraState,
   isPureDrawerRefreshCommand,
-  latestChronicleForRun,
   normalizeViewportTimeline,
   parseViewportPermalinkHash,
   resumeAgentCameraFollow,
@@ -1319,11 +1318,6 @@ test('ChronicleTimeline (#88 core hook) permalink #chronicle=<id>&phase=<idx> ro
   assert.equal(liveApplied.state.liveFollowing, true);
   assert.equal(liveApplied.state.timelineMode, 'chronicle');
   assert.equal(liveApplied.state.stepIndex, 1);
-  const secondRun = {...liveEvent, seq:liveEvent.seq + 1, command:{...liveEvent.command,
-    chronicle_timeline:{...liveEvent.command.chronicle_timeline!, timeline_id:'chron-other'}}};
-  const oldRun = {...liveEvent, seq:liveEvent.seq - 1};
-  assert.equal(latestChronicleForRun('chron-run-01', [secondRun, oldRun, liveEvent]), liveEvent);
-  assert.equal(latestChronicleForRun('chron-absent', [secondRun, liveEvent]), null);
   assert.equal(normalizeViewportTimeline(liveEvent.command).length, 2);
 
   const haltEvent = {

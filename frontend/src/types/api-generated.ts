@@ -1371,8 +1371,6 @@ export interface components {
         };
         /** ChronicleFrame */
         ChronicleFrame: {
-            /** Evidence */
-            evidence?: ("observed" | "source" | "unobserved") | null;
             /** Phase Index */
             phase_index: number;
             /** Phase Key */
@@ -1404,8 +1402,6 @@ export interface components {
         };
         /** ChronicleTimeline */
         ChronicleTimeline: {
-            /** Input Mode */
-            input_mode?: ("live" | "replay" | "source" | "ended") | null;
             /** Timeline Id */
             timeline_id: string;
             /** Target Slug */
