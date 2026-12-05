@@ -357,9 +357,20 @@ export type HumanInputInterruptKind =
   | 'touchstart'
   | 'keydown_nav';
 
+export function latestChronicleForRun(
+  id: string, events: ReadonlyArray<ViewportCommandEvent | null | undefined>,
+): ViewportCommandEvent | null {
+  let latest: ViewportCommandEvent | null = null;
+  for (const event of events) {
+    if (event?.command.chronicle_timeline?.timeline_id === id && (!latest || event.seq > latest.seq)) latest = event;
+  }
+  return latest;
+}
+
 export interface NormalizedTimelineItem {
   index: number;
   kind: 'tour' | 'chronicle';
+  evidence?: ChronicleFrame['evidence'];
   title: string;
   phaseKey: string | null;
   tier: 'truth' | 'manipulate' | 'display' | null;
@@ -643,6 +654,7 @@ export function normalizeViewportTimeline(
       kind: 'chronicle',
       title: sanitizeViewportPlainText(cf.phase_label, 120) || cf.phase_key,
       phaseKey: cf.phase_key,
+      evidence: cf.evidence,
       tier: cf.tier,
       status: cf.status ?? 'ok',
       focusNodeIds: cf.focus_node_ids ?? [],

@@ -4544,6 +4544,22 @@
       },
       "ChronicleFrame": {
         "properties": {
+          "evidence": {
+            "anyOf": [
+              {
+                "type": "string",
+                "enum": [
+                  "observed",
+                  "source",
+                  "unobserved"
+                ]
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Evidence"
+          },
           "phase_index": {
             "type": "integer",
             "maximum": 64.0,
@@ -4625,6 +4641,23 @@
       },
       "ChronicleTimeline": {
         "properties": {
+          "input_mode": {
+            "anyOf": [
+              {
+                "type": "string",
+                "enum": [
+                  "live",
+                  "replay",
+                  "source",
+                  "ended"
+                ]
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Input Mode"
+          },
           "timeline_id": {
             "type": "string",
             "maxLength": 64,

@@ -7,12 +7,16 @@ artifacts through `IncrementalSolverLogParser` without executing target code.
 from __future__ import annotations
 
 import argparse
+import codecs
 import json
 import os
+import select
 import sys
 import time
+from collections.abc import Callable, Iterator
 from pathlib import Path
-from typing import Any
+from typing import Any, TextIO
+from uuid import uuid4
 
 from app.db.session import get_session_factory
 from app.main import initialize_database
@@ -31,6 +35,7 @@ from wythe_plugin_solver_chronicle.log_parser import (
     read_safe_companion_text,
     resolve_safe_companion_path,
 )
+from wythe_plugin_solver_chronicle.stage_map import StageTracker
 from wythe_plugin_solver_chronicle.synthesizer import (
     ChronicleSynthesisResult,
     build_chronicle_permalink,
@@ -38,6 +43,7 @@ from wythe_plugin_solver_chronicle.synthesizer import (
     default_timeline_id,
     publish_chronicle_to_viewport,
     serialize_chronicle_payload,
+    synthesize_mapped_chronicle,
     synthesize_solver_chronicle,
 )
 
@@ -54,6 +60,7 @@ def _build_arg_parser() -> argparse.ArgumentParser:
     p.add_argument("--target", dest="target_opt", default=None, help="Target slug or repo path")
     p.add_argument("--profile", default="auto", help="Stack profile slug or 'auto'")
     p.add_argument("--log", dest="log_path", default=None, help="CP-SAT solve_log file path")
+    p.add_argument("--stage-map", help="Repository-contained JSON mapping application stages to literal log markers")
     p.add_argument("--stdin", action="store_true", help="Read solver log lines from stdin")
     mode = p.add_mutually_exclusive_group()
     mode.add_argument("--follow", action="store_true", help="Follow live log stream until halt/done")
@@ -62,9 +69,9 @@ def _build_arg_parser() -> argparse.ArgumentParser:
     p.add_argument("--cp-solver-response", default=None, help="Read-only CpSolverResponse path")
     p.add_argument("--telemetry-jsonl", default=None, help="Read-only telemetry JSONL path")
     p.add_argument("--timeline-id", default=None, help="Explicit chronicle timeline identifier")
-    p.add_argument("--phase-index", type=int, default=None, help="Explicit phase index (0..5)")
+    p.add_argument("--phase-index", type=int, default=None, help="Explicit zero-based phase index")
     p.add_argument("--session-id", default=None, help="Optional viewport browser session ID")
-    p.add_argument("--follow-timeout", type=float, default=0.25, help="Idle tail bound in seconds")
+    p.add_argument("--follow-timeout", type=float, default=None, help="Stop file follow after this many idle seconds (default: wait for a completion marker)")
     p.add_argument(
         "--max-follow-seconds",
         type=float,
@@ -86,6 +93,59 @@ def _build_arg_parser() -> argparse.ArgumentParser:
     return p
 
 
+def _follow_file(
+    stream: TextIO, *, finished: Callable[[], bool], idle: float | None, deadline: float | None,
+    on_idle: Callable[[], None] | None = None,
+) -> Iterator[str]:
+    last_activity = time.monotonic()
+    partial_size = 0
+    while True:
+        position = stream.tell()
+        line = stream.readline()
+        now = time.monotonic()
+        if line.endswith("\n"):
+            yield line
+            last_activity, partial_size = now, 0
+            if deadline is not None and now >= deadline:
+                break
+            continue
+        if len(line) > partial_size:
+            last_activity, partial_size = now, len(line)
+        if (not line and finished()) or (idle is not None and now - last_activity >= idle) or (deadline is not None and now >= deadline):
+            if line:
+                yield line
+            break
+        stream.seek(position)
+        if on_idle is not None:
+            on_idle()
+        time.sleep(_LIVE_TAIL_POLL_SEC)
+
+
+def _follow_stdin(stream: TextIO, *, deadline: float | None, on_idle: Callable[[], None]) -> Iterator[str]:
+    # Pipes can stay silent after a burst. Flush its last update while the writer is still open.
+    try:
+        fd = stream.fileno()
+        select.select([fd], [], [], 0)
+    except (AttributeError, OSError, ValueError):
+        yield from stream
+        return
+    decoder = codecs.getincrementaldecoder(stream.encoding or "utf-8")(errors="replace")
+    partial = ""
+    while deadline is None or time.monotonic() < deadline:
+        if not select.select([fd], [], [], _LIVE_TAIL_POLL_SEC)[0]:
+            on_idle()
+            continue
+        chunk = os.read(fd, 65536)
+        text = partial + decoder.decode(chunk, final=not chunk)
+        lines = text.split("\n")
+        partial = lines.pop()
+        yield from lines
+        if not chunk:
+            break
+    if partial:
+        yield partial
+
+
 def run_watch_solver_cli(argv: list[str]) -> int:
     """Execute `wythe watch-solver` CLI workflow; returns 0 on success, 2 on error."""
     parser = _build_arg_parser()
@@ -105,10 +165,16 @@ def run_watch_solver_cli(argv: list[str]) -> int:
         with factory() as db_session:
             target = _resolve_target_for_mcp(db_session, raw_target, profile=ns.profile)
             repo_root = Path(target.repo_path).resolve()
-            report = run_target_scan(db_session, target, strict_gate=True, persist_snapshot=False)
+            target_slug = target.slug
+            report = None if ns.stage_map else run_target_scan(db_session, target, strict_gate=True, persist_snapshot=False)
 
-        ast_profile = inspect_repo_solver_ast(repo_root, report)
-        raw_tl = (ns.timeline_id or "").strip() or default_timeline_id(report.target_slug, None)
+        ast_profile = inspect_repo_solver_ast(repo_root, report) if report is not None else None
+        runtime = bool(ns.stdin or ns.log_path or ns.cp_solver_response or ns.telemetry_jsonl)
+        if ns.stage_map and not (ns.stdin or ns.log_path):
+            raise ValueError("--stage-map needs one run's --log or --stdin stream.")
+        raw_tl = (ns.timeline_id or "").strip() or (
+            f"chron-{uuid4().hex}" if runtime else default_timeline_id(target_slug, None)
+        )
         session_timeline_id = validate_semantic_atlas_id(raw_tl[:64], field_name="timeline_id")
 
         proto: CpModelProtoSummary | None = None
@@ -119,6 +185,7 @@ def run_watch_solver_cli(argv: list[str]) -> int:
         if ns.cp_solver_response:
             resp = parse_cp_solver_response_file(ns.cp_solver_response, repo_root=repo_root)
 
+        tracker = StageTracker.from_file(ns.stage_map, repo_root) if ns.stage_map else None
         inc_parser = IncrementalSolverLogParser()
         if resp is not None:
             inc_parser.apply_response_summary(resp)
@@ -129,18 +196,20 @@ def run_watch_solver_cli(argv: list[str]) -> int:
                 inc_parser.feed_telemetry_jsonl_line(tline)
 
         def _synthesize_and_deliver(
-            snap_in: ParsedSolverSession | None,
+            snap_in: ParsedSolverSession | None, *, closed: bool = False,
         ) -> tuple[ChronicleSynthesisResult, int | None, str]:
-            syn = synthesize_solver_chronicle(
-                repo_root,
-                report,
-                session=snap_in,
-                proto=proto,
-                response=resp,
-                timeline_id=session_timeline_id,
-                phase_index=ns.phase_index,
-                ast_profile=ast_profile,
-            )
+            if tracker is not None:
+                syn = synthesize_mapped_chronicle(
+                    tracker, target_slug=target_slug, timeline_id=session_timeline_id,
+                    phase_index=ns.phase_index, live=ns.follow, closed=closed,
+                )
+            else:
+                assert report is not None
+                syn = synthesize_solver_chronicle(
+                    repo_root, report, session=snap_in, proto=proto, response=resp,
+                    timeline_id=session_timeline_id, phase_index=ns.phase_index,
+                    ast_profile=ast_profile, live_input=ns.follow, input_closed=closed,
+                )
             if ns.publish_viewport:
                 ack, plink = publish_chronicle_to_viewport(
                     syn,
@@ -157,129 +226,64 @@ def run_watch_solver_cli(argv: list[str]) -> int:
             )
             return syn, None, plink
 
-        synthesis: ChronicleSynthesisResult | None = None
-        vp_seq: int | None = None
-        permalink = ""
-        last_pub_state: tuple[int, int, str | None] | None = None
-        last_pub_mono = 0.0
-        max_deadline = (
-            time.monotonic() + max(0.0, float(ns.max_follow_seconds))
-            if (ns.follow and ns.max_follow_seconds is not None)
-            else None
+        deadline = (
+            time.monotonic() + max(0, ns.max_follow_seconds)
+            if ns.follow and ns.max_follow_seconds is not None else None
         )
 
-        if ns.stdin:
-            for sline in sys.stdin:
-                inc_parser.feed_line(sline)
+        last_publish = 0.0
+        last_phase = None
+        dirty = False
+
+        def flush_progress(*, force: bool = False) -> None:
+            nonlocal dirty, last_publish
+            if not dirty or not (ns.follow and ns.publish_viewport):
+                return
+            now = time.monotonic()
+            if force or now - last_publish >= _LIVE_PUBLISH_MIN_INTERVAL_SEC:
+                _synthesize_and_deliver(None if tracker else inc_parser.snapshot())
+                last_publish, dirty = now, False
+
+        def read_lines(lines: Iterator[str]) -> None:
+            nonlocal dirty, last_phase
+            if ns.follow and ns.publish_viewport:
+                _, _, link = _synthesize_and_deliver(None if tracker else inc_parser.snapshot())
+                if not ns.as_json:
+                    print(f"Follow this run: {link}", flush=True)
+            for line in lines:
+                if tracker is None:
+                    inc_parser.feed_line(line)
+                else:
+                    tracker.feed_line(line)
                 if ns.follow and ns.publish_viewport:
-                    now_m = time.monotonic()
-                    cur_snap = inc_parser.snapshot()
-                    cur_key = (cur_snap.line_count, len(cur_snap.incumbents), cur_snap.final_status)
-                    if cur_key != last_pub_state and (
-                        inc_parser.is_terminal()
-                        or (now_m - last_pub_mono) >= _LIVE_PUBLISH_MIN_INTERVAL_SEC
-                    ):
-                        synthesis, vp_seq, permalink = _synthesize_and_deliver(cur_snap)
-                        last_pub_state = cur_key
-                        last_pub_mono = now_m
-                if ns.follow and (
-                    inc_parser.is_terminal()
-                    or (max_deadline is not None and time.monotonic() >= max_deadline)
-                ):
+                    if tracker is not None:
+                        phase = tracker.revision
+                    else:
+                        snap = inc_parser.snapshot()
+                        phase = (snap.presolve_started, snap.search_started, bool(snap.incumbents), snap.final_status)
+                    dirty = True
+                    flush_progress(force=phase != last_phase)
+                    last_phase = phase
+                if deadline is not None and time.monotonic() >= deadline:
                     break
+
+        if ns.stdin:
+            read_lines(_follow_stdin(sys.stdin, deadline=deadline, on_idle=flush_progress) if ns.follow else iter(sys.stdin))
         elif ns.log_path:
             safe_log = resolve_safe_companion_path(ns.log_path, repo_root=repo_root)
             fd = open_safe_regular_fd(safe_log, raw_label=ns.log_path)
             with os.fdopen(fd, "r", encoding="utf-8", errors="replace") as fh:
-                if not ns.follow:
-                    for fline in fh:
-                        inc_parser.feed_line(fline)
+                if ns.follow:
+                    read_lines(_follow_file(
+                        fh, finished=(lambda: tracker.ended) if tracker else inc_parser.has_response_footer,
+                        idle=ns.follow_timeout, deadline=deadline, on_idle=flush_progress,
+                    ))
                 else:
-                    partial_len = 0
-                    while True:
-                        where_init = fh.tell()
-                        fline = fh.readline()
-                        if not fline:
-                            break
-                        if not fline.endswith("\n"):
-                            partial_len = len(fline)
-                            fh.seek(where_init)
-                            break
-                        partial_len = 0
-                        inc_parser.feed_line(fline)
-                    if ns.publish_viewport:
-                        init_snap = inc_parser.snapshot()
-                        synthesis, vp_seq, permalink = _synthesize_and_deliver(init_snap)
-                        last_pub_state = (
-                            init_snap.line_count,
-                            len(init_snap.incumbents),
-                            init_snap.final_status,
-                        )
-                        last_pub_mono = time.monotonic()
-                    if not inc_parser.is_terminal():
-                        idle_timeout = max(0.0, float(ns.follow_timeout))
-                        idle_deadline = time.monotonic() + idle_timeout
-                        dirty = False
-                        while not inc_parser.is_terminal():
-                            now_m = time.monotonic()
-                            if now_m >= idle_deadline or (
-                                max_deadline is not None and now_m >= max_deadline
-                            ):
-                                break
-                            where = fh.tell()
-                            nxt = fh.readline()
-                            if nxt and nxt.endswith("\n"):
-                                partial_len = 0
-                                inc_parser.feed_line(nxt)
-                                dirty = True
-                                now_after = time.monotonic()
-                                idle_deadline = now_after + idle_timeout
-                                if ns.publish_viewport and (
-                                    inc_parser.is_terminal()
-                                    or (now_after - last_pub_mono) >= _LIVE_PUBLISH_MIN_INTERVAL_SEC
-                                ):
-                                    cur_snap = inc_parser.snapshot()
-                                    synthesis, vp_seq, permalink = _synthesize_and_deliver(cur_snap)
-                                    last_pub_state = (
-                                        cur_snap.line_count,
-                                        len(cur_snap.incumbents),
-                                        cur_snap.final_status,
-                                    )
-                                    last_pub_mono = now_after
-                                    dirty = False
-                            else:
-                                fh.seek(where)
-                                if nxt and len(nxt) > partial_len:
-                                    partial_len = len(nxt)
-                                    idle_deadline = time.monotonic() + idle_timeout
-                                if dirty and ns.publish_viewport:
-                                    cur_snap = inc_parser.snapshot()
-                                    synthesis, vp_seq, permalink = _synthesize_and_deliver(cur_snap)
-                                    last_pub_state = (
-                                        cur_snap.line_count,
-                                        len(cur_snap.incumbents),
-                                        cur_snap.final_status,
-                                    )
-                                    last_pub_mono = time.monotonic()
-                                    dirty = False
-                                time.sleep(_LIVE_TAIL_POLL_SEC)
-                        if not inc_parser.is_terminal():
-                            rem = fh.readline()
-                            if rem:
-                                inc_parser.feed_line(rem)
+                    read_lines(iter(fh))
 
-        final_snap = inc_parser.snapshot()
-        has_runtime = bool(
-            ns.stdin or ns.log_path or ns.cp_solver_response or ns.telemetry_jsonl
+        synthesis, vp_seq, permalink = _synthesize_and_deliver(
+            inc_parser.snapshot() if runtime else None, closed=bool(ns.follow),
         )
-        final_key = (final_snap.line_count, len(final_snap.incumbents), final_snap.final_status)
-        if synthesis is None or not ns.publish_viewport or final_key != last_pub_state:
-            synthesis, fin_seq, permalink = _synthesize_and_deliver(
-                final_snap if has_runtime else None
-            )
-            if fin_seq is not None:
-                vp_seq = fin_seq
-
         payload = serialize_chronicle_payload(
             synthesis,
             permalink=permalink,

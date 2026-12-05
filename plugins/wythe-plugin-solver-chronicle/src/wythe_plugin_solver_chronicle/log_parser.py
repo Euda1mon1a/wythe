@@ -296,6 +296,38 @@ class ParsedSolverSession:
     sufficient_assumptions: tuple[int, ...] = ()
 
 
+def describe_search(
+    session: ParsedSolverSession | None, *, live: bool, response: CpSolverResponseSummary | None = None,
+) -> str:
+    status = (response.status if response else None) or (session.final_status if session else None)
+    if status:
+        caption = {
+            "OPTIMAL": "Solver reported OPTIMAL.",
+            "FEASIBLE": "Solver reported FEASIBLE. Optimality is unproven.",
+            "UNKNOWN": "Solver stopped with UNKNOWN status.",
+        }.get(status, f"Solver reported {status}.")
+    elif session and session.search_started:
+        caption = "Searching." if live else "Search observed. No final result recorded."
+    else:
+        return "Waiting for a search event." if live else "No search event recorded."
+    objective = response.objective_value if response else None
+    bound = response.best_objective_bound if response else None
+    if session:
+        if objective is None:
+            objective = session.final_objective
+        if objective is None and session.incumbents and status in (None, "OPTIMAL", "FEASIBLE"):
+            objective = session.incumbents[-1].objective
+        if bound is None:
+            bound = session.final_best_bound
+    if objective is not None:
+        caption += f" Best score: {objective:g}."
+    if bound is not None:
+        caption += f" Reported bound: {bound:g}."
+    if not status and session and session.last_incumbent_walltime is not None:
+        caption += f" Last solution at solver time {session.last_incumbent_walltime:g}s."
+    return caption
+
+
 _INT_CLEAN_RE = re.compile(r"[,\s_]")
 _MODEL_HEADER_RE = re.compile(
     r"^(Initial|Expanded|Presolved)\s+(?:optimization|satisfaction)\s+model\s+'([^']*)'",
@@ -324,14 +356,9 @@ _COEFF_RANGE_RE = re.compile(
     r"[^\[\n]{0,120}\[\s*([+-]?\d+(?:\.\d+)?(?:e[+-]?\d+)?)\s*,\s*([+-]?\d+(?:\.\d+)?(?:e[+-]?\d+)?)\s*\]",
     re.IGNORECASE,
 )
-_INCUMBENT_RE = re.compile(
-    r"^#(\d+)\s+([\d.]+)s\s+best:([+-]?(?:\d+(?:\.\d+)?(?:e[+-]?\d+)?|inf))\s+"
-    r"next:\[\s*([^,\]]*)\s*,\s*([^\]]*)\]\s*(.*)$",
-    re.IGNORECASE,
-)
-_BOUND_RE = re.compile(
-    r"^#Bound\s+([\d.]+)s\s+best:([+-]?(?:\d+(?:\.\d+)?(?:e[+-]?\d+)?|inf))\s+"
-    r"next:\[\s*([+-]?\d+(?:\.\d+)?(?:e[+-]?\d+)?)\s*,[^\]]*\]\s*(.*)$",
+_SEARCH_UPDATE_RE = re.compile(
+    r"^#(\d+|Bound)\s+([\d.]+)s\s+best:([+-]?(?:\d+(?:\.\d+)?(?:e[+-]?\d+)?|inf))\s+"
+    r"next:\[\s*(?:([^,\]]+),\s*([^\]]+))?\s*\]\s*(.*)$",
     re.IGNORECASE,
 )
 _DONE_RE = re.compile(r"^#Done\s+([\d.]+)s\s*(.*)$", re.IGNORECASE)
@@ -381,6 +408,9 @@ class IncrementalSolverLogParser:
         self._telemetry_count = 0
         self._completed_runs: list[SolverRunSummary] = []
         self._run_index = 0
+        self._reset_search()
+
+    def _reset_search(self) -> None:
         self._in_run = False
         self._model_section: Literal["initial", "expanded", "presolved"] = "initial"
         self._in_summary = False
@@ -475,20 +505,11 @@ class IncrementalSolverLogParser:
         if lower.startswith("starting cp-sat solver"):
             if self._in_run or self._run_status is not None:
                 self._flush_current_run()
+            if self._run_index:
+                # A second solver starts a fresh search. Its predecessor retains its own summary.
+                self._reset_search()
             self._run_index += 1
             self._in_run = True
-            self._in_summary = False
-            self._in_validation_block = False
-            self._model_section = "initial"
-            self._run_status = None
-            self._run_obj = None
-            self._run_bound = None
-            self._run_bools = None
-            self._run_conflicts = None
-            self._run_branches = None
-            self._run_walltime = None
-            self._run_closed_by_presolve = False
-            self._run_root_lp_infeasible = False
             return
 
         if lower.startswith("cpsolverresponse summary"):
@@ -677,41 +698,31 @@ class IncrementalSolverLogParser:
             self._run_root_lp_infeasible = True
             return
 
-        inc = _INCUMBENT_RE.match(stripped)
-        if inc:
+        update = _SEARCH_UPDATE_RE.match(stripped)
+        if update:
             self._search_started = True
-            step_no = int(inc.group(1))
-            wt = float(inc.group(2))
-            obj = _parse_opt_float(inc.group(3))
-            nxt_lo = _parse_opt_float(inc.group(4))
-            worker_raw = inc.group(6).strip() or "portfolio"
-            worker = worker_raw.split()[0]
+            step, elapsed, best, low, high, worker = update.groups()
+            wt, best_num = float(elapsed), float(best)
             self._max_walltime = max(self._max_walltime, wt)
-            if nxt_lo is not None:
-                self._latest_bound = nxt_lo
-                self._bound_history.append((wt, nxt_lo))
-            if obj is not None:
+            if low is not None and high is not None:
+                lo, hi = _parse_opt_float(low), _parse_opt_float(high)
+                # The open improving interval faces in opposite directions for min and max.
+                bound = None
+                if lo is not None and best_num < lo:
+                    bound = hi
+                elif hi is not None and best_num > hi or lo is not None and lo == hi:
+                    bound = lo
+                if bound is not None:
+                    self._latest_bound = bound
+                    self._bound_history.append((wt, bound))
+            obj = _parse_opt_float(best)
+            if step.isdigit() and obj is not None:
                 self._last_incumbent_walltime = wt
-                self._incumbents.append(
-                    IncumbentStep(
-                        step_index=step_no,
-                        wall_time=wt,
-                        objective=obj,
-                        best_bound=self._latest_bound,
-                        worker=worker,
-                        source="solve_log",
-                    )
-                )
-            return
-
-        bnd = _BOUND_RE.match(stripped)
-        if bnd:
-            self._search_started = True
-            wt = float(bnd.group(1))
-            lo = float(bnd.group(3))
-            self._max_walltime = max(self._max_walltime, wt)
-            self._latest_bound = lo
-            self._bound_history.append((wt, lo))
+                self._incumbents.append(IncumbentStep(
+                    step_index=int(step), wall_time=wt, objective=obj,
+                    best_bound=self._latest_bound, worker=(worker.strip() or "portfolio").split()[0],
+                    source="solve_log",
+                ))
             return
 
         dn = _DONE_RE.match(stripped)
@@ -860,6 +871,10 @@ class IncrementalSolverLogParser:
             if lit not in self._assumptions:
                 self._assumptions.append(lit)
         self._flush_current_run()
+
+    def has_response_footer(self) -> bool:
+        # Status precedes scores, bounds and timing in a multiline CP-SAT response.
+        return self._run_status is not None and self._run_walltime is not None
 
     def is_terminal(self) -> bool:
         return bool(
