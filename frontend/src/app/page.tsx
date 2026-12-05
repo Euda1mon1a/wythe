@@ -1,6 +1,5 @@
 'use client';
 
-import ChronicleRunTrace from '@/components/ChronicleRunTrace';
 import dynamic from 'next/dynamic';
 import { useCallback, useEffect, useMemo, useRef, useState, type FormEvent, type KeyboardEvent } from 'react';
 import { motion, useReducedMotion } from 'framer-motion';
@@ -84,8 +83,6 @@ import {
   computeSmartDenseSalience,
   createInitialAgentCameraState,
   isPureDrawerRefreshCommand,
-  latestChronicleForRun,
-  needsRunStageCanvas,
   normalizeViewportTimeline,
   parseViewportPermalinkHash,
   resumeAgentCameraFollow,
@@ -400,7 +397,6 @@ export default function WytheWorkspacePage() {
   } | null>(null);
   const [coldPermalinkActive, setColdPermalinkActive] = useState<boolean>(false);
   const coldPermalinkAppliedRef = useRef<boolean>(false);
-  const pinnedChronicleRef = useRef<{target: string; id: string} | null>(null);
 
   const setScopedSessionId = useCallback(
     (slug: string, sid: string | null) => {
@@ -1169,9 +1165,6 @@ export default function WytheWorkspacePage() {
         }
       }
       const parsed = parseViewportPermalinkHash(window.location.hash, currentSlug || 'wythe');
-      pinnedChronicleRef.current = parsed?.chronicle_timeline ? {
-        target: parsed.target_slug, id: parsed.chronicle_timeline.timeline_id,
-      } : null;
       if (!parsed) return;
       coldPermalinkAppliedRef.current = true;
       setColdPermalinkActive(true);
@@ -1224,10 +1217,7 @@ export default function WytheWorkspacePage() {
 
   // Hydrate initial `/viewport/state` WITHOUT unexpectedly seizing camera on reload, reconnect, or target switch
   useEffect(() => {
-    const pin = pinnedChronicleRef.current;
-    const latest = pin?.target === activeSlug
-      ? latestChronicleForRun(pin.id, [initialViewportState?.latest, ...(initialViewportState?.history ?? [])])
-      : initialViewportState?.latest;
+    const latest = initialViewportState?.latest ?? null;
     if (!latest || !activeSlug) return;
     if (coldPermalinkAppliedRef.current) {
       const coldTl = agentCamState.activeEvent?.command.chronicle_timeline;
@@ -1422,9 +1412,6 @@ export default function WytheWorkspacePage() {
         if (parsed.seq > 0) {
           lastSeenSeqRef.current = Math.max(lastSeenSeqRef.current, parsed.seq);
         }
-        const pin = pinnedChronicleRef.current;
-        const incoming = parsed.command.chronicle_timeline;
-        if (pin?.target === activeSlug && incoming && incoming.timeline_id !== pin.id) return;
         if (coldPermalinkAppliedRef.current && parsed.seq <= sseBaselineSeqRef.current) {
           return;
         }
@@ -1530,11 +1517,6 @@ export default function WytheWorkspacePage() {
     () => normalizeViewportTimeline(agentCamState.activeEvent?.command),
     [agentCamState.activeEvent?.command],
   );
-  const activeChronicle = agentCamState.activeEvent?.command.chronicle_timeline;
-  const stageCanvas = activeTab === '3d' && needsRunStageCanvas(activeChronicle, report?.nodes.length);
-  const waitingForRun = activeTab === '3d' && Boolean(agentCamState.chronicleTimelineId) && activeTimelineItems.length === 0;
-  const showingRun = stageCanvas || waitingForRun;
-
   const currentAgentBeat = useMemo(() => {
     if (activeTimelineItems.length > 0) {
       return activeTimelineItems[
@@ -1944,7 +1926,6 @@ export default function WytheWorkspacePage() {
   }, []);
 
   const handleExitAgentTimeline = useCallback(() => {
-    pinnedChronicleRef.current = null;
     setAgentCamState((prev) => ({
       ...prev,
       activeEvent: null,
@@ -3797,7 +3778,7 @@ export default function WytheWorkspacePage() {
       {/* 3-Tier Telemetry Strip + View Navigation */}
       {report && (
         <div className="flex flex-wrap items-center justify-between gap-4 border-b border-slate-800 bg-slate-950/50 px-5 py-2.5 text-xs">
-          {!showingRun && <div className="flex flex-wrap items-center gap-5 font-mono">
+          <div className="flex flex-wrap items-center gap-5 font-mono">
             <span className="flex items-center gap-1.5 text-teal-300">
               <Database className="h-3.5 w-3.5" />
               Truth: <strong>{report.summary.truth_tables}</strong> tables ·{' '}
@@ -3824,7 +3805,7 @@ export default function WytheWorkspacePage() {
               <strong>{report.summary.verified_edges}</strong> verified edges ·{' '}
               <strong>{report.summary.end_to_end_chains}</strong> E2E chains
             </span>
-          </div>}
+          </div>
 
           <div
             role="tablist"
@@ -3868,37 +3849,19 @@ export default function WytheWorkspacePage() {
 
       {/* Main Split Workspace + Right-Hand Inspector */}
       <div className="grid flex-1 grid-cols-1 lg:grid-cols-12">
-        <main id="main-workspace" className={`p-5 ${showingRun ? 'lg:col-span-12' : 'lg:col-span-9'}`}>
-          {activeTab === '3d' && activeChronicle?.input_mode && activeTimelineItems.length > 0 && (
-            <div id={stageCanvas ? 'panel-3d' : undefined} role={stageCanvas && report ? 'tabpanel' : undefined}
-              aria-labelledby={stageCanvas && report ? 'tab-3d' : undefined}>
-              <ChronicleRunTrace primary workspace={stageCanvas} fullscreen={isFullscreen3D}
-                onToggleFullscreen={stageCanvas ? toggleFullscreen3D : undefined}
-                items={activeTimelineItems} active={agentCamState.stepIndex} timeline={activeChronicle}
-                onStep={step => {
-                  handleStepAgentTimeline(step);
-                  if (activeChronicle.input_mode === 'live') handleHumanYield('pointerdown');
-                }}
-                onFollow={handleToggleAgentFollow} following={agentCamState.followMode === 'following'}
-                onPlay={prefersReducedMotion ? undefined : handleToggleAgentPlay} playing={agentCamState.isPlaying}
-                onExit={handleExitAgentTimeline} />
-            </div>
-          )}
-          {waitingForRun && (
-            <p role="status" className="mb-2 text-sm text-slate-300">Waiting for this run’s observations.</p>
-          )}
-          {!showingRun && loadingScan && (
+        <main id="main-workspace" className="p-5 lg:col-span-9">
+          {loadingScan && (
             <div className="flex h-96 items-center justify-center font-mono text-xs text-slate-300">
               Scanning 3-tier syntax trees &amp; verifying cross-tier lineage…
             </div>
           )}
-          {!showingRun && scanError && (
+          {scanError && (
             <div className="border border-rose-500/30 bg-rose-950/20 p-5 font-mono text-xs text-rose-300">
               Failed to load scan: {(scanError as Error).message}
             </div>
           )}
 
-          {!showingRun && report && (
+          {report && (
             <motion.div
               key={`${activeSlug}-${activeTab}`}
               id={`panel-${activeTab}`}
@@ -4333,7 +4296,6 @@ export default function WytheWorkspacePage() {
                       agentHaltedReason={agentCamState.haltedReason}
                       agentCaption={currentAgentBeat?.caption ?? ''}
                       agentTimelineItems={activeTimelineItems}
-                      agentChronicle={agentCamState.activeEvent?.command.chronicle_timeline}
                       agentTimelineStepIndex={agentCamState.stepIndex}
                       agentTimelinePlaying={agentCamState.isPlaying}
                       agentPermalinkHash={activePermalinkHash}
@@ -4492,7 +4454,7 @@ export default function WytheWorkspacePage() {
           )}
         </main>
 
-        {!showingRun && <div className="lg:col-span-3">
+        <div className="lg:col-span-3">
           <NodeInspector
             activeSlug={activeSlug}
             onOpenPlugins={openPluginsDrawer}
@@ -4519,7 +4481,7 @@ export default function WytheWorkspacePage() {
             onSelectNode={setSelectedNodeId}
             onClose={() => setSelectedNodeId(null)}
           />
-        </div>}
+        </div>
       </div>
 
       <WhatsThisModal

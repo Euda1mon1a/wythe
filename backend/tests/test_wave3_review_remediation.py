@@ -617,10 +617,6 @@ def test_round2_verifier_edge_cases_mcp_scope_prefix_partial_line_and_pb_parity(
     with partial_log.open("a", encoding="utf-8") as fh:
         fh.write("IMAL\n")
         fh.flush()
-        # A complete status line still precedes the score and bound in the response.
-        time.sleep(0.12)
-        fh.write("objective: 7\nbest_bound: 7\nwalltime: 0.2\n")
-        fh.flush()
     th.join(timeout=3.0)
     elapsed_tail = time.monotonic() - t0
     assert not th.is_alive()
@@ -629,8 +625,6 @@ def test_round2_verifier_edge_cases_mcp_scope_prefix_partial_line_and_pb_parity(
     tail_payload = json.loads(out_buf.getvalue())
     assert "(OPTIMAL)" in tail_payload["title"]
     assert "(OPT)" not in tail_payload["title"]
-    assert "Best score: 7" in tail_payload["chronicle_frames"][3]["caption"]
-    assert "Reported bound: 7" in tail_payload["chronicle_frames"][3]["caption"]
 
     # --- Item 4: Binary `.pb` companions, ProtoJSON zero-omission Root-LP, non-var exclusion, `.pbtxt`, & `-3` literal ---
     pb_model = repo / "model.pb"

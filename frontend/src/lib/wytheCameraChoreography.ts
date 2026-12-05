@@ -357,31 +357,9 @@ export type HumanInputInterruptKind =
   | 'touchstart'
   | 'keydown_nav';
 
-export function latestChronicleForRun(
-  id: string, events: ReadonlyArray<ViewportCommandEvent | null | undefined>,
-): ViewportCommandEvent | null {
-  let latest: ViewportCommandEvent | null = null;
-  for (const event of events) {
-    if (event?.command.chronicle_timeline?.timeline_id === id && (!latest || event.seq > latest.seq)) latest = event;
-  }
-  return latest;
-}
-
-/** An application can report a run without linking its stages to source objects. */
-export function needsRunStageCanvas(
-  timeline: ChronicleTimeline | null | undefined,
-  sourceNodeCount: number | undefined,
-): boolean {
-  if (!timeline?.frames?.length || !timeline.input_mode || timeline.input_mode === 'source') return false;
-  return sourceNodeCount === 0 || timeline.frames.every(frame =>
-    !frame.focus_node_ids?.length && !frame.highlight_edge_ids?.length,
-  );
-}
-
 export interface NormalizedTimelineItem {
   index: number;
   kind: 'tour' | 'chronicle';
-  evidence?: ChronicleFrame['evidence'];
   title: string;
   phaseKey: string | null;
   tier: 'truth' | 'manipulate' | 'display' | null;
@@ -665,7 +643,6 @@ export function normalizeViewportTimeline(
       kind: 'chronicle',
       title: sanitizeViewportPlainText(cf.phase_label, 120) || cf.phase_key,
       phaseKey: cf.phase_key,
-      evidence: cf.evidence,
       tier: cf.tier,
       status: cf.status ?? 'ok',
       focusNodeIds: cf.focus_node_ids ?? [],

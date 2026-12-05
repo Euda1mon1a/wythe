@@ -12,7 +12,7 @@ import {
 } from '../src/lib/wytheWorkingSet';
 import { test } from 'node:test';
 import * as THREE from 'three';
-import type { AtlasEdge, AtlasNode, BoundaryFinding, ChronicleTimeline, PortableReferenceExemplar } from '../src/api/atlas';
+import type { AtlasEdge, AtlasNode, BoundaryFinding, PortableReferenceExemplar } from '../src/api/atlas';
 import { selectSceneGraph, collectNeighborhood, type SceneGraphFilters } from '../src/lib/wytheSceneGraph';
 import {
   computeCanonicalXYPositions,
@@ -30,8 +30,6 @@ import {
   computeSmartDenseSalience,
   createInitialAgentCameraState,
   isPureDrawerRefreshCommand,
-  latestChronicleForRun,
-  needsRunStageCanvas,
   normalizeViewportTimeline,
   parseViewportPermalinkHash,
   resumeAgentCameraFollow,
@@ -1320,11 +1318,6 @@ test('ChronicleTimeline (#88 core hook) permalink #chronicle=<id>&phase=<idx> ro
   assert.equal(liveApplied.state.liveFollowing, true);
   assert.equal(liveApplied.state.timelineMode, 'chronicle');
   assert.equal(liveApplied.state.stepIndex, 1);
-  const secondRun = {...liveEvent, seq:liveEvent.seq + 1, command:{...liveEvent.command,
-    chronicle_timeline:{...liveEvent.command.chronicle_timeline!, timeline_id:'chron-other'}}};
-  const oldRun = {...liveEvent, seq:liveEvent.seq - 1};
-  assert.equal(latestChronicleForRun('chron-run-01', [secondRun, oldRun, liveEvent]), liveEvent);
-  assert.equal(latestChronicleForRun('chron-absent', [secondRun, liveEvent]), null);
   assert.equal(normalizeViewportTimeline(liveEvent.command).length, 2);
 
   const haltEvent = {
@@ -1769,22 +1762,4 @@ test('v0.2.7: 1:1 viewport parity permalinks, smart dense-graph salience, and pu
   assert.equal(parsedParity.flatten_2d, true);
   assert.equal(parsedParity.group_by, 'cluster');
   assert.equal(parsedParity.active_tab, 'governance');
-});
-
-test('a run without source bindings owns the stage canvas independently of the source scan', () => {
-  const frame = {phase_index: 0, phase_key: 'dispatch', phase_label: 'Dispatch', tier: 'manipulate' as const,
-    status: 'ok' as const, caption: 'Dispatch complete'};
-  const run: ChronicleTimeline = {timeline_id: 'dispatch', target_slug: 'demo', title: 'Follow a solve',
-    live_following: true, active_phase_index: 0, input_mode: 'replay', frames: [frame]};
-  for (const count of [undefined, 0, 250]) {
-    assert.equal(needsRunStageCanvas(run, count), true);
-  }
-  const linked = {...run, frames: [frame, {...frame, focus_node_ids: ['m:dispatch']}]};
-  assert.equal(needsRunStageCanvas(linked, 250), false);
-  assert.equal(needsRunStageCanvas(linked, 0), true);
-  assert.equal(needsRunStageCanvas({...run, frames: [{...frame, highlight_edge_ids: ['edge:dispatch']}]}, 250), false);
-  assert.equal(needsRunStageCanvas({...run, input_mode: 'source'}, 0), false);
-  assert.equal(needsRunStageCanvas({...run, input_mode: undefined}, 0), false);
-  assert.equal(needsRunStageCanvas({...run, frames: []}, 0), false);
-  assert.equal(needsRunStageCanvas(undefined, 0), false);
 });
