@@ -399,10 +399,10 @@ def test_six_phase_healthy_chronicle_and_live_vs_replay_parity(tmp_path: Path) -
         "truth",
         "display",
     ]
-    assert all(f.status == "ok" for f in replay_syn.frames)
+    assert [f.status for f in replay_syn.frames] == ["pending", "ok", "ok", "ok", "pending", "pending"]
     assert replay_syn.live_following is True
     assert replay_syn.halted_reason is None
-    assert replay_syn.active_phase_index == 5
+    assert replay_syn.active_phase_index == 3
     assert report.content_digest == digest_before
 
 
@@ -498,8 +498,9 @@ def test_forensic_class_1_model_invalid_halts_at_build_and_resolves_z0_and_truth
     assert syn.forensics.halted is True
     assert syn.forensics.halt_phase_index == 1
     assert syn.forensics.halt_phase_key == "2.Build"
+    assert syn.frames[0].evidence == "source"
     assert [f.status for f in syn.frames] == [
-        "ok",
+        "pending",
         "failed",
         "pending",
         "pending",
@@ -569,8 +570,9 @@ def test_forensic_class_2_presolve_infeasible_halts_at_presolve_with_neighborhoo
     )
     assert syn.forensics.forensic_class == "presolve_infeasible"
     assert syn.forensics.halt_phase_index == 2
+    assert syn.frames[0].evidence == "source"
     assert [f.status for f in syn.frames] == [
-        "ok",
+        "pending",
         "ok",
         "failed",
         "pending",
@@ -607,8 +609,9 @@ def test_forensic_class_3_root_lp_infeasible_halts_at_search_root(tmp_path: Path
     )
     assert syn.forensics.forensic_class == "root_lp_infeasible"
     assert syn.forensics.halt_phase_index == 3
+    assert syn.frames[0].evidence == "source"
     assert [f.status for f in syn.frames] == [
-        "ok",
+        "pending",
         "ok",
         "ok",
         "failed",
@@ -743,8 +746,7 @@ def test_forensic_class_5_scaling_expansion_and_stall_pathologies(tmp_path: Path
     }
     assert syn.frames[2].status == "warning"
     assert syn.frames[3].status == "warning"
-    assert syn.frames[4].status == "ok"
-    assert syn.frames[5].status == "ok"
+    assert [(f.status, f.evidence) for f in syn.frames[4:]] == [("pending", "source"), ("pending", "source")]
 
 
 def test_watch_solver_cli_log_stdin_json_and_viewport_publish(
@@ -782,7 +784,7 @@ def test_watch_solver_cli_log_stdin_json_and_viewport_publish(
     assert out_json["published_to_viewport"] is True
     assert out_json["viewport_seq"] == 1
     assert "chronicle=cli-tl-01" in out_json["permalink"]
-    assert "phase=5" in out_json["permalink"]
+    assert "phase=3" in out_json["permalink"]
     assert len(out_json["chronicle_frames"]) == 6
 
     vp_state = get_viewport_state(out_json["target_slug"])
@@ -805,8 +807,8 @@ def test_watch_solver_cli_log_stdin_json_and_viewport_publish(
     assert rc_stdin == 0
     stdin_payload = json.loads(capsys.readouterr().out)
     assert stdin_payload["timeline_id"] == "cli-stdin-02"
-    assert stdin_payload["active_phase_index"] == 5
-    assert "chronicle=cli-stdin-02&phase=5" in stdin_payload["permalink"]
+    assert stdin_payload["active_phase_index"] == 3
+    assert "chronicle=cli-stdin-02&phase=3" in stdin_payload["permalink"]
 
 
 def test_mcp_solver_chronicle_handler_permalink_and_strict_type_guards(
@@ -1022,13 +1024,13 @@ def test_end_to_end_core_cli_watch_solver_mcp_jsonrpc_and_three_plugin_coexisten
     cli_out = json.loads(capsys.readouterr().out)
     assert cli_out["permalink"].count("chronicle=") == 1
     assert cli_out["permalink"].count("phase=") == 1
-    assert "chronicle=core-cli-tl&phase=5" in cli_out["permalink"]
+    assert "chronicle=core-cli-tl&phase=3" in cli_out["permalink"]
     vp_cli = get_viewport_state(cli_out["target_slug"])
     assert vp_cli.latest is not None
     assert vp_cli.latest.command.chronicle_timeline is not None
     assert vp_cli.latest.command.chronicle_timeline.timeline_id == "core-cli-tl"
     assert vp_cli.latest.command.chronicle_timeline.live_following is True
-    assert vp_cli.latest.command.chronicle_timeline.active_phase_index == 5
+    assert vp_cli.latest.command.chronicle_timeline.active_phase_index == 3
     assert len(vp_cli.latest.command.chronicle_timeline.frames) == 6
 
     # 2. All 3 Wave 3 plugins registered via entry_points: HTTP metadata, Z=0 digest invariance & MCP JSON-RPC
@@ -1127,3 +1129,93 @@ def test_end_to_end_core_cli_watch_solver_mcp_jsonrpc_and_three_plugin_coexisten
             assert err_res["error"]["code"] == -32602
 
     assert _scan_repo(repo_dir).content_digest == co_digest_before_mcp
+
+
+@pytest.mark.parametrize("terminal", ["OPTIMAL", "FEASIBLE", None])
+def test_follow_drains_summary_and_does_not_infer_output(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str], terminal: str | None,
+) -> None:
+    repo = _create_warehouse_solver_repo(tmp_path / "search", clean_mode=True)
+    log = "Starting CP-SAT solver\nStarting search at 0.0s\n#1 0.2s best:3 next:[4,9] worker\n"
+    if terminal:
+        log += f"CpSolverResponse summary:\nstatus: {terminal}\nobjective: 4\nbest_bound: 9\nwalltime: 2.3\n"
+    for mode in ("--once", "--follow"):
+        monkeypatch.setattr(sys, "stdin", io.StringIO(log))
+        assert run_watch_solver_cli([str(repo), "--stdin", mode, "--json"]) == 0
+        packet = json.loads(capsys.readouterr().out)
+        frames = packet["chronicle_frames"]
+        assert packet["active_phase_index"] == 3
+        assert [f["evidence"] for f in frames[4:]] == ["source", "source"]
+        assert frames[1]["status"] == "pending" and frames[1]["evidence"] == "source"
+        assert frames[2]["status"] == "pending" and frames[2]["evidence"] == "unobserved"
+        assert "unverified" in frames[4]["caption"]
+        assert "Reported bound: 9" in frames[3]["caption"]
+        assert ("Best score: 4" if terminal else "Best score: 3") in frames[3]["caption"]
+        assert (terminal or "No final result") in frames[3]["caption"]
+        assert frames[3]["status"] == ("ok" if terminal else "pending")
+
+
+def test_named_stages_reach_viewport_without_scanning_or_disclosing_log(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str],
+) -> None:
+    from wythe_plugin_solver_chronicle import cli, plugin
+    from wythe_plugin_solver_chronicle.stage_map import StageMap, StageTracker
+
+    repo = _create_warehouse_solver_repo(tmp_path / "mapped", clean_mode=True)
+    spec = {"stages": [
+        {"key":"plan", "label":"Choose routes", "tier":"manipulate", "start":"planner opens", "finish":"planner closes", "solver_log":True, "metrics":{"Routes":"planner closes with {value} routes"}},
+        {"key":"store", "label":"Write the plan", "tier":"truth", "finish":"write committed"},
+        {"key":"check", "label":"Check the copy", "tier":"truth", "finish":"comparison passed", "fail":"comparison failed"},
+    ]}
+    (repo / "stages.json").write_text(json.dumps(spec))
+    log = ("2026-01-02 08:00:01 planner opens sensitive-context\nStarting CP-SAT solver\nStarting search at 0.0s\n"
+           "#1 0.1s best:5 next:[6,9] worker\nCpSolverResponse summary:\nstatus: OPTIMAL\nobjective: 8\nbest_bound: 8\n"
+           "walltime: 1\nplanner closes with 12 routes\ncomparison failed sensitive-context\n")
+    def unexpected_scan(*args, **kwargs):
+        pytest.fail("Named-stage playback must not scan the repository")
+    monkeypatch.setattr(cli, "run_target_scan", unexpected_scan)
+    monkeypatch.setattr(plugin, "run_target_scan", unexpected_scan)
+    tracker = StageTracker(StageMap.model_validate(spec))
+    for line in log.splitlines()[:4]:
+        tracker.feed_line(line)
+    current = tracker.frames(live=True)[0]
+    assert current.status == "pending" and "Searching." in current.caption and "Best score: 5" in current.caption
+    assert "Reported bound: 9" in current.caption
+    for mode in ("--follow", "--once"):
+        monkeypatch.setattr(sys, "stdin", io.StringIO(log))
+        assert run_watch_solver_cli([str(repo), "--stage-map", "stages.json", "--stdin", mode, "--publish-viewport", "--json"]) == 0
+        packet = json.loads(capsys.readouterr().out)
+        assert packet["input_mode"] == ("ended" if mode == "--follow" else "replay")
+        assert packet["content_digest"] is None
+        assert "sensitive-context" not in json.dumps(packet)
+        assert packet["active_phase_index"] == 2 and packet["halted_reason"]
+        first, skipped, failure = packet["chronicle_frames"]
+        assert first["status"] == "ok" and "Best score: 8" in first["caption"] and "Routes: 12" in first["caption"]
+        assert "2026-01-02 08:00:01" in first["substeps"][0]
+        assert skipped["status"] == "pending" and skipped["evidence"] == "unobserved"
+        assert failure["status"] == "failed" and failure["evidence"] == "observed"
+        latest = get_viewport_state(packet["target_slug"]).latest
+        assert latest and latest.command.chronicle_timeline
+        assert latest.command.chronicle_timeline.frames[2].phase_key == "check"
+    with get_session_factory()() as session:
+        md = handle_mcp_solver_chronicle(session, {"target":str(repo), "stage_map_path":"stages.json",
+            "solve_log_text":log, "phase_index":0, "publish_viewport":False})
+    assert "Choose routes" in md and "Best score: 8" in md and "sensitive-context" not in md
+
+
+def test_file_follow_waits_through_quiet_search_and_split_response(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    from wythe_plugin_solver_chronicle import cli
+
+    log = tmp_path / "running.log"
+    log.write_text("Starting CP-SAT solver\nStarting search at 0s\n", encoding="utf-8")
+    pieces = iter(["", "CpSolverResponse summary:\nstatus: OPTIMAL\n",
+                   "objective: 0\nbest_bo", "und: 0\nwalltime: 1\n"])
+    def append_next(_delay: float) -> None:
+        with log.open("a", encoding="utf-8") as writer:
+            writer.write(next(pieces))
+    monkeypatch.setattr(cli.time, "sleep", append_next)
+    parser = IncrementalSolverLogParser()
+    with log.open(encoding="utf-8") as stream:
+        parser.feed_lines(cli._follow_file(stream, finished=parser.has_response_footer, idle=None, deadline=None))
+    session = parser.snapshot()
+    assert (session.final_status, session.final_objective, session.final_best_bound) == ("OPTIMAL", 0, 0)
