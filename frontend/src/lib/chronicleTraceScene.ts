@@ -5,7 +5,7 @@ type Station = Pick<NormalizedTimelineItem, 'tier' | 'phaseKey' | 'title'>;
 const tierColor = { truth: 0x78dac2, manipulate: 0x92b9f6, display: 0xb4a5ef };
 
 /** One camera and one packet per run. A new observation retargets their current position. */
-export function createChronicleTraceScene(canvas: HTMLCanvasElement, items: Station[], initial: number, overview = false) {
+export function createChronicleTraceScene(canvas: HTMLCanvasElement, items: Station[], initial: number) {
   const renderer = new THREE.WebGLRenderer({ canvas, alpha: true, antialias: true });
   renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 2));
   const scene = new THREE.Scene();
@@ -70,18 +70,13 @@ export function createChronicleTraceScene(canvas: HTMLCanvasElement, items: Stat
   function draw() {
     if (curve) curve.getPoint(position / (points.length - 1), packet.position);
     else packet.position.copy(points[0]);
+    const visible = Math.min(11, Math.max(4.8, points.length * 2.5));
     const aspect = width / height;
-    const fitRoute = overview && width >= points.length * 105 && points.length <= 8;
-    const routeWidth = (points.length - 1) * 2.65 + 3.7;
-    const visible = fitRoute
-      ? Math.max(5, routeWidth, aspect * 3.7)
-      : Math.min(11, Math.max(4.8, Math.min(points.length * 2.5, width / 70)));
     camera.left = -visible / 2;
     camera.right = visible / 2;
     camera.top = visible / (2 * aspect);
     camera.bottom = -camera.top;
-    const follow = fitRoute ? .05 : (points.length > 3 ? .94 : .45);
-    look.set(packet.position.x * follow, .2, .15);
+    look.set(packet.position.x * (points.length > 3 ? .94 : .45), .2, .15);
     camera.position.copy(look).add(cameraOffset);
     camera.lookAt(look);
     camera.updateProjectionMatrix();

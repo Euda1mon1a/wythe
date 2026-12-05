@@ -1706,9 +1706,7 @@ export function StratifiedScene3D({
       {visibleNodes.length === 0 && (
         <div className="pointer-events-none absolute inset-0 flex items-center justify-center">
           <p role="status" className="border border-slate-700 bg-slate-950/95 px-4 py-3 text-sm text-slate-200">
-            {nodes.length === 0
-              ? 'This source scan contains no atlas nodes.'
-              : 'No nodes match this view. Adjust the filters to show more of the graph.'}
+            No nodes match this view. Adjust the filters to show more of the graph.
           </p>
         </div>
       )}

@@ -367,17 +367,6 @@ export function latestChronicleForRun(
   return latest;
 }
 
-/** An application can report a run without linking its stages to source objects. */
-export function needsRunStageCanvas(
-  timeline: ChronicleTimeline | null | undefined,
-  sourceNodeCount: number | undefined,
-): boolean {
-  if (!timeline?.frames?.length || !timeline.input_mode || timeline.input_mode === 'source') return false;
-  return sourceNodeCount === 0 || timeline.frames.every(frame =>
-    !frame.focus_node_ids?.length && !frame.highlight_edge_ids?.length,
-  );
-}
-
 export interface NormalizedTimelineItem {
   index: number;
   kind: 'tour' | 'chronicle';
