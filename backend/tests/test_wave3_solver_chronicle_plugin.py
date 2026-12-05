@@ -1203,6 +1203,27 @@ def test_named_stages_reach_viewport_without_scanning_or_disclosing_log(
     assert "Choose routes" in md and "Best score: 8" in md and "sensitive-context" not in md
 
 
+def test_live_link_is_available_before_first_input(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str],
+) -> None:
+    repo = tmp_path / "dispatch"
+    repo.mkdir()
+    (repo / "stages.json").write_text(json.dumps({"stages": [
+        {"key": "dispatch", "label": "Dispatch", "tier": "manipulate", "finish": "done"}
+    ]}), encoding="utf-8")
+
+    class WaitingInput(io.StringIO):
+        def __iter__(self):
+            first = capsys.readouterr().out.strip()
+            assert first.startswith("Follow this run: ") and "chronicle=day-shift&phase=0" in first
+            yield "done\n"
+
+    monkeypatch.setattr(sys, "stdin", WaitingInput())
+    assert run_watch_solver_cli([str(repo), "--stage-map", "stages.json", "--stdin", "--follow",
+        "--publish-viewport", "--timeline-id", "day-shift"]) == 0
+    assert "Dispatch" in capsys.readouterr().out
+
+
 def test_file_follow_waits_through_quiet_search_and_split_response(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     from wythe_plugin_solver_chronicle import cli
 

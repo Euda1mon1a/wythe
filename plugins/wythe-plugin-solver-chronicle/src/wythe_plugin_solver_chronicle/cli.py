@@ -246,6 +246,10 @@ def run_watch_solver_cli(argv: list[str]) -> int:
 
         def read_lines(lines: Iterator[str]) -> None:
             nonlocal dirty, last_phase
+            if ns.follow and ns.publish_viewport:
+                _, _, link = _synthesize_and_deliver(None if tracker else inc_parser.snapshot())
+                if not ns.as_json:
+                    print(f"Follow this run: {link}", flush=True)
             for line in lines:
                 if tracker is None:
                     inc_parser.feed_line(line)
