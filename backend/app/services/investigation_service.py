@@ -1137,6 +1137,18 @@ def record_persisted_snapshot_stamp(
         return
 
 
+def _has_strict_sensitive_governance(gov_sig: tuple[object, ...]) -> bool:
+    """True when rulings or target overrides/allowlists can make strict vs relaxed findings differ."""
+    if len(gov_sig) < 6:
+        return True
+    if gov_sig[3]:
+        return True
+    target_ov_sig = gov_sig[5]
+    if isinstance(target_ov_sig, (tuple, list)):
+        return any(bool(item) for item in target_ov_sig)
+    return bool(target_ov_sig)
+
+
 def _try_hydrate_persisted_snapshot(
     session: Session,
     target: TargetProject,
@@ -1147,6 +1159,7 @@ def _try_hydrate_persisted_snapshot(
     max_mtime_ns: int = 0,
     active_artifacts: tuple[object, ...] = (),
     cache_key: tuple[object, ...],
+    fallback_cache_key: tuple[object, ...] | None = None,
 ) -> TruthAtlasReport | None:
     """Hydrate latest SQLite `ScanSnapshot` ONLY when its exact versioned analyzer & input stamp matches."""
     _ = (is_git, max_mtime_ns, active_artifacts)
@@ -1177,8 +1190,9 @@ def _try_hydrate_persisted_snapshot(
     ):
         return None
 
-    state_key = cache_key
-    key_sha = _hash_scan_cache_key(state_key)
+    allowed_shas = {_hash_scan_cache_key(cache_key)}
+    if fallback_cache_key is not None:
+        allowed_shas.add(_hash_scan_cache_key(fallback_cache_key))
     db_id = _session_db_identity(session)
     stamp_row: tuple[Any, ...] | None = None
     try:
@@ -1199,7 +1213,7 @@ def _try_hydrate_persisted_snapshot(
         return None
 
     st_tid, st_digest, st_key_sha = int(stamp_row[0]), str(stamp_row[1]), str(stamp_row[2])
-    if st_tid != target.id or st_digest != snap.content_digest or st_key_sha != key_sha:
+    if st_tid != target.id or st_digest != snap.content_digest or st_key_sha not in allowed_shas:
         return None
 
     st_tree = str(stamp_row[3] or cache_key[8])
@@ -1232,6 +1246,19 @@ def get_or_run_cached_scan(
         active_artifacts,
         analyzer_sig=analyzer_sig,
     )
+    strict_fallback_key = (
+        _build_scan_cache_key(
+            target,
+            repo_root,
+            True,
+            gov_sig,
+            tree_sha,
+            active_artifacts,
+            analyzer_sig=analyzer_sig,
+        )
+        if not strict_gate and not _has_strict_sensitive_governance(gov_sig)
+        else None
+    )
     has_live_port_probe = any(k == "probe_local_ports" for k, _ in active_artifacts)
     if not force_rescan and not has_live_port_probe:
         with _INVESTIGATION_LOCK:
@@ -1240,6 +1267,28 @@ def get_or_run_cached_scan(
                 _SCAN_REUSE_CACHE.move_to_end(cache_key)
                 _SCAN_CACHE_STATS["hits"] += 1
                 return hit.model_copy(deep=True)
+            strict_hit = (
+                _SCAN_REUSE_CACHE.get(strict_fallback_key)
+                if strict_fallback_key is not None
+                else None
+            )
+        if strict_hit is not None:
+            db_ratchets = (
+                {rb.rule_code: rb.max_allowed_count for rb in list_ratchet_baselines(session, target.id)}
+                if target.id
+                else {}
+            )
+            rebound = _rebind_persisted_gate_mode(
+                strict_hit.model_copy(deep=True),
+                strict_gate=False,
+                baselines=db_ratchets,
+            )
+            with _INVESTIGATION_LOCK:
+                _SCAN_REUSE_CACHE[cache_key] = rebound.model_copy(deep=True)
+                while len(_SCAN_REUSE_CACHE) > _SCAN_CACHE_MAX:
+                    _SCAN_REUSE_CACHE.popitem(last=False)
+                _SCAN_CACHE_STATS["hits"] += 1
+            return rebound
         hydrated = _try_hydrate_persisted_snapshot(
             session,
             target,
@@ -1247,6 +1296,7 @@ def get_or_run_cached_scan(
             strict_gate=strict_gate,
             active_artifacts=active_artifacts,
             cache_key=cache_key,
+            fallback_cache_key=strict_fallback_key,
         )
         if hydrated is not None:
             with _INVESTIGATION_LOCK:

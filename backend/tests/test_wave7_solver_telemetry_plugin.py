@@ -522,6 +522,19 @@ def test_87_get_scan_hits_cache_and_invalidates_on_repo_edit(
         assert scan_calls == calls_before_hydrate + 1
         assert after_edit.json()["content_digest"] != first.json()["content_digest"]
 
+        # Browser GET (strict=false) reuses strict=true cache and persisted strict=true snapshot with 0 rescans.
+        assert client.post("/api/v1/scans/cached-scan?strict=true").status_code == 200
+        calls_after_strict_post = scan_calls
+        browser_get_warm = client.get("/api/v1/scans/cached-scan")
+        assert browser_get_warm.status_code == 200
+        assert scan_calls == calls_after_strict_post
+
+        clear_scan_reuse_cache()
+        browser_get_hydrated = client.get("/api/v1/scans/cached-scan")
+        assert browser_get_hydrated.status_code == 200
+        assert scan_calls == calls_after_strict_post
+        assert browser_get_hydrated.json()["content_digest"] == browser_get_warm.json()["content_digest"]
+
 
 def test_87_analyzer_contract_signature_memoizes_and_invalidates(
     tmp_path: Path,
