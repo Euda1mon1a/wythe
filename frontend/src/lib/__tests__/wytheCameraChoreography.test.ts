@@ -427,4 +427,19 @@ test('#87 v2: Z=2 interior camera frames anchorCenter without clipping, Tier-2 r
   assert.equal(computeSolverReplayDelayMs(tier2Telemetry.keyframes, 0, 1), 180);
   assert.equal(computeSolverReplayDelayMs(tier2Telemetry.keyframes, 0, 0.25), 720);
   assert.equal(computeSolverReplayDelayMs(tier2Telemetry.keyframes, 0, 0.1), 1800);
+
+  const hudFraming = solveSolverInteriorCameraFraming({
+    anchorCenter: anchor,
+    telemetry: tier2Telemetry,
+    stepIndex: 0,
+    fovDeg: 46,
+    aspect: 1158 / 558,
+    viewportRightInsetRatio: 0.32,
+    viewportBottomInsetRatio: 0.09,
+    viewportTopInsetRatio: 0.08,
+  });
+  assert.ok(hudFraming.projectedNdcBounds.minX >= -0.94, `Left margin ok: ${hudFraming.projectedNdcBounds.minX}`);
+  assert.ok(hudFraming.projectedNdcBounds.maxX <= 0.34, `Clear of right HUD: ${hudFraming.projectedNdcBounds.maxX}`);
+  assert.ok(hudFraming.projectedNdcBounds.maxY <= 0.86, `Clear of top HUD: ${hudFraming.projectedNdcBounds.maxY}`);
+  assert.ok(hudFraming.projectedNdcBounds.minY >= -0.82, `Clear of bottom bar: ${hudFraming.projectedNdcBounds.minY}`);
 });

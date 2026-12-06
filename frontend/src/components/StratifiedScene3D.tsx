@@ -1128,7 +1128,7 @@ export function StratifiedScene3D({
     if (solverInterior && activeSolverTelemetry) {
       const interiorKey = `${interiorAnchorCenter.map((v) => v.toFixed(2)).join(',')}|${
         agentCameraRequest?.seq ?? 0
-      }|${activeSolverTelemetry.model_name}|${activeSolverTelemetry.telemetry_tier}`;
+      }|${activeSolverTelemetry.model_name}|${activeSolverTelemetry.telemetry_tier}|${cam.aspect.toFixed(2)}`;
       if (appliedInteriorKeyRef.current !== interiorKey) {
         const framing = solveSolverInteriorCameraFraming({
           anchorCenter: interiorAnchorCenter,
@@ -1136,6 +1136,9 @@ export function StratifiedScene3D({
           stepIndex: solverStep,
           fovDeg: cam.fov,
           aspect: cam.aspect,
+          viewportRightInsetRatio: 0.32,
+          viewportBottomInsetRatio: 0.09,
+          viewportTopInsetRatio: 0.08,
         });
         applyCameraMove(
           framing.cameraPosition,
@@ -1928,6 +1931,23 @@ export function StratifiedScene3D({
 
       {/* Stratum Labels */}
       <div className="pointer-events-none absolute left-4 top-4 space-y-1.5 font-mono text-[11px]">
+        {solverInterior && activeSolverTelemetry ? (
+          <div
+            className={`max-w-[235px] border px-2 py-1 text-[10px] shadow-md backdrop-blur ${
+              isLight
+                ? 'border-[#059669] bg-[#ffffff]/95 text-[#0f172a]'
+                : 'border-emerald-500/45 bg-slate-950/90 text-emerald-200'
+            }`}
+          >
+            <div className={`font-semibold ${isLight ? 'text-[#065f46]' : 'text-emerald-300'}`}>
+              Z=2 SOLVER INTERIOR
+            </div>
+            <div className={isLight ? 'text-[#334155]' : 'text-slate-300'}>
+              {visibleNodes.length.toLocaleString()} nodes · {activeSolverTelemetry.telemetry_tier}
+            </div>
+          </div>
+        ) : (
+          <>
         {flatten2D ? (
           <div className="flex items-center gap-2 text-teal-300">
             <span className="inline-block h-2 w-2" style={{ backgroundColor: activePalette.manipulate }} />
@@ -2037,12 +2057,22 @@ export function StratifiedScene3D({
             <div className="text-[10px] text-slate-200">{visualFiducial.reason}</div>
           </div>
         )}
+          </>
+        )}
       </div>
 
       {/* Agent Co-Navigation HUD Pill & Tour / Chronicle Timeline Scrubber (#86 / #88) */}
-      <div className="absolute right-4 top-4 z-10 flex max-w-md flex-col items-end gap-2 font-mono text-xs">
+      <div
+        className={`absolute right-4 top-4 z-10 flex max-h-[calc(100%-4.25rem)] flex-col items-end gap-1.5 overflow-y-auto pr-0.5 font-mono text-xs ${
+          solverInterior ? 'w-[356px] max-w-[356px]' : 'max-w-[400px]'
+        }`}
+      >
         {onToggleAgentFollow && (
-          <div className="flex flex-wrap items-center gap-1.5 border border-slate-700 bg-slate-950/95 px-2.5 py-1.5 shadow-xl backdrop-blur">
+          <div
+            className={`flex flex-wrap items-center gap-1.5 border px-2 py-1 shadow-xl backdrop-blur ${
+              isLight ? 'border-[#94a3b8] bg-[#ffffff]/95 text-[#0f172a]' : 'border-slate-700 bg-slate-950/95'
+            }`}
+          >
             <button
               type="button"
               aria-pressed={agentFollowMode === 'following'}
@@ -2050,10 +2080,10 @@ export function StratifiedScene3D({
               className={`min-h-6 border px-2 py-0.5 text-[11px] font-semibold focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-teal-400 ${
                 agentFollowMode === 'following'
                   ? isLight
-                    ? 'border-teal-700 bg-teal-50 text-teal-950'
+                    ? 'border-[#0d9488] bg-[#ccfbf1] text-[#115e59]'
                     : 'border-teal-400/60 bg-teal-500/20 text-teal-200'
                   : isLight
-                    ? 'border-amber-600 bg-amber-100 text-amber-950'
+                    ? 'border-[#d97706] bg-[#fef3c7] text-[#78350f]'
                     : 'border-amber-400/80 bg-amber-950/90 text-amber-100'
               }`}
             >
@@ -2066,7 +2096,11 @@ export function StratifiedScene3D({
                 type="button"
                 onClick={onRejectPendingAgentCommand}
                 aria-label="Reject queued agent camera command"
-                className="min-h-6 border border-rose-500/45 bg-rose-950/75 px-2 py-0.5 text-[10px] text-rose-200 hover:border-rose-300 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-teal-400"
+                className={`min-h-6 border px-2 py-0.5 text-[10px] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-teal-400 ${
+                  isLight
+                    ? 'border-[#be123c] bg-[#ffe4e6] text-[#881337]'
+                    : 'border-rose-500/45 bg-rose-950/75 text-rose-200 hover:border-rose-300'
+                }`}
               >
                 Reject Queued
               </button>
@@ -2087,7 +2121,11 @@ export function StratifiedScene3D({
                     }
                   });
                 }}
-                className="flex min-h-6 items-center gap-1 border border-sky-500/40 bg-sky-950/60 px-2 py-0.5 text-[11px] text-sky-200 hover:border-sky-300 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-teal-400"
+                className={`flex min-h-6 items-center gap-1 border px-2 py-0.5 text-[11px] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-teal-400 ${
+                  isLight
+                    ? 'border-[#0284c7] bg-[#e0f2fe] text-[#0c4a6e]'
+                    : 'border-sky-500/40 bg-sky-950/60 text-sky-200 hover:border-sky-300'
+                }`}
               >
                 <Copy className="h-3 w-3" />
                 {copiedPermalink ? 'Copied Link' : 'Permalink'}
@@ -2096,11 +2134,13 @@ export function StratifiedScene3D({
           </div>
         )}
 
-        {(layoutMode === 'lifecycle_z' || layoutMode === 'temporal_z') && onChangeZWytheSlice && (
+        {!solverInterior && (layoutMode === 'lifecycle_z' || layoutMode === 'temporal_z') && onChangeZWytheSlice && (
           <div
             role="group"
             aria-label="Filter Z-axis wythe or snapshot slice"
-            className="flex flex-wrap items-center gap-1 border border-slate-700 bg-slate-950/95 px-2 py-1 text-[10px] backdrop-blur"
+            className={`flex flex-wrap items-center gap-1 border px-2 py-1 text-[10px] backdrop-blur ${
+              isLight ? 'border-[#94a3b8] bg-[#ffffff]/95' : 'border-slate-700 bg-slate-950/95'
+            }`}
           >
             {(layoutMode === 'lifecycle_z'
               ? ([
@@ -2122,8 +2162,12 @@ export function StratifiedScene3D({
                 onClick={() => onChangeZWytheSlice(sKey)}
                 className={`min-h-6 border px-1.5 py-0.5 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-teal-400 ${
                   zWytheSlice === sKey
-                    ? 'border-teal-400/60 bg-teal-500/20 text-teal-200'
-                    : 'border-slate-700 bg-slate-900 text-slate-300 hover:text-slate-100'
+                    ? isLight
+                      ? 'border-[#0d9488] bg-[#ccfbf1] font-semibold text-[#115e59]'
+                      : 'border-teal-400/60 bg-teal-500/20 text-teal-200'
+                    : isLight
+                      ? 'border-[#94a3b8] bg-[#f1f5f9] text-[#0f172a]'
+                      : 'border-slate-700 bg-slate-900 text-slate-300 hover:text-slate-100'
                 }`}
               >
                 {sLabel}
@@ -2133,9 +2177,15 @@ export function StratifiedScene3D({
         )}
 
         {(agentCaption || agentHaltedReason || agentTimelineItems.length > 0) && (
-          <div className="w-full border border-teal-500/45 bg-slate-950/95 p-2.5 text-slate-200 shadow-2xl backdrop-blur">
+          <div
+            className={`w-full border p-2 shadow-2xl backdrop-blur ${
+              isLight
+                ? 'border-[#0d9488] bg-[#ffffff]/95 text-[#0f172a]'
+                : 'border-teal-500/45 bg-slate-950/95 text-slate-200'
+            }`}
+          >
             {agentCaption && (
-              <div aria-live="polite" className="font-sans text-[11px] leading-snug text-slate-100">
+              <div aria-live="polite" className={`font-sans text-[11px] leading-snug ${isLight ? 'text-[#0f172a]' : 'text-slate-100'}`}>
                 {agentCaption}
               </div>
             )}
@@ -2143,7 +2193,9 @@ export function StratifiedScene3D({
               <div
                 role="status"
                 aria-live="polite"
-                className="mt-1.5 border border-rose-500/50 bg-rose-950/60 px-2 py-1 font-mono text-[10px] text-rose-200"
+                className={`mt-1 border px-2 py-0.5 font-mono text-[10px] ${
+                  isLight ? 'border-[#be123c] bg-[#ffe4e6] text-[#881337]' : 'border-rose-500/50 bg-rose-950/60 text-rose-200'
+                }`}
               >
                 Live Follow Halted: {agentHaltedReason}
               </div>
@@ -2155,30 +2207,31 @@ export function StratifiedScene3D({
                 ];
               const isLiveFollowing = agentLiveFollowing && agentFollowMode === 'following';
               return (
-                <div className="mt-2 space-y-1.5 border-t border-slate-800 pt-2 text-[11px]">
-                  {(chronicleMeta?.kitName ||
-                    chronicleMeta?.statusHeadline ||
-                    chronicleMeta?.verificationSummary) && (
-                    <div className="space-y-1 border border-slate-800 bg-slate-900/75 px-2 py-1.5 text-[10px]">
+                <div className={`mt-1.5 space-y-1.5 border-t pt-1.5 text-[11px] ${isLight ? 'border-[#cbd5e1]' : 'border-slate-800'}`}>
+                  {!solverInterior &&
+                    (chronicleMeta?.kitName ||
+                      chronicleMeta?.statusHeadline ||
+                      chronicleMeta?.verificationSummary) && (
+                    <div className={`space-y-1 border px-2 py-1 text-[10px] ${isLight ? 'border-[#cbd5e1] bg-[#f8fafc]' : 'border-slate-800 bg-slate-900/75'}`}>
                       <div className="flex flex-wrap items-center justify-between gap-1">
                         {chronicleMeta.kitName && (
-                          <span className="font-semibold text-teal-200">
+                          <span className={`font-semibold ${isLight ? 'text-[#115e59]' : 'text-teal-200'}`}>
                             {chronicleMeta.kitName}
                             {chronicleMeta.actionLabel ? ` · ${chronicleMeta.actionLabel}` : ''}
                           </span>
                         )}
                         {chronicleMeta.inputMode && (
-                          <span className="border border-sky-500/40 bg-sky-950/60 px-1.5 py-0.5 text-[9px] text-sky-200">
+                          <span className={`border px-1.5 py-0.5 text-[9px] ${isLight ? 'border-[#0284c7] bg-[#e0f2fe] text-[#0c4a6e]' : 'border-sky-500/40 bg-sky-950/60 text-sky-200'}`}>
                             {chronicleMeta.inputMode.replace(/_/g, ' ').toUpperCase()}
                           </span>
                         )}
                       </div>
                       {chronicleMeta.statusHeadline && (
-                        <div className="text-slate-100">{chronicleMeta.statusHeadline}</div>
+                        <div className={isLight ? 'text-[#0f172a]' : 'text-slate-100'}>{chronicleMeta.statusHeadline}</div>
                       )}
                       <div className="flex flex-wrap items-center gap-1.5">
                         {chronicleMeta.verificationSummary && (
-                          <span className="border border-emerald-500/40 bg-emerald-950/50 px-1.5 py-0.5 text-[9px] text-emerald-200">
+                          <span className={`border px-1.5 py-0.5 text-[9px] ${isLight ? 'border-[#059669] bg-[#d1fae5] text-[#065f46]' : 'border-emerald-500/40 bg-emerald-950/50 text-emerald-200'}`}>
                             {chronicleMeta.verificationSummary}
                           </span>
                         )}
@@ -2187,7 +2240,7 @@ export function StratifiedScene3D({
                             href={chronicleMeta.jaegerTraceUrl}
                             target="_blank"
                             rel="noopener noreferrer"
-                            className="border border-amber-400/50 bg-amber-950/50 px-1.5 py-0.5 text-[9px] text-amber-200 underline hover:border-amber-300"
+                            className={`border px-1.5 py-0.5 text-[9px] underline ${isLight ? 'border-[#d97706] bg-[#fef3c7] text-[#78350f]' : 'border-amber-400/50 bg-amber-950/50 text-amber-200 hover:border-amber-300'}`}
                           >
                             Open trace in Jaeger
                           </a>
@@ -2196,7 +2249,7 @@ export function StratifiedScene3D({
                     </div>
                   )}
                   <div className="flex flex-wrap items-center justify-between gap-1">
-                    <span className="truncate font-semibold text-teal-300">
+                    <span className={`truncate font-semibold ${isLight ? 'text-[#115e59]' : 'text-teal-300'}`}>
                       {curStep.kind === 'chronicle' ? 'Chronicle' : 'Tour'}{' '}
                       {curStep.index + 1}/{agentTimelineItems.length}: {curStep.title}
                       {curStep.tier ? ` (${curStep.tier})` : ''}
@@ -2210,8 +2263,12 @@ export function StratifiedScene3D({
                         onClick={onToggleAgentFollow}
                         className={`min-h-6 border px-1.5 py-0.5 text-[10px] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-teal-400 ${
                           isLiveFollowing
-                            ? 'border-teal-400/60 bg-teal-500/20 text-teal-200'
-                            : 'border-amber-400/70 bg-amber-950/80 text-amber-200'
+                            ? isLight
+                              ? 'border-[#0d9488] bg-[#ccfbf1] text-[#115e59]'
+                              : 'border-teal-400/60 bg-teal-500/20 text-teal-200'
+                            : isLight
+                              ? 'border-[#d97706] bg-[#fef3c7] text-[#78350f]'
+                              : 'border-amber-400/70 bg-amber-950/80 text-amber-200'
                         }`}
                       >
                         Live Follow: {isLiveFollowing ? 'Following' : 'Paused — Resume Follow'}
@@ -2231,22 +2288,22 @@ export function StratifiedScene3D({
                             className={`border px-1.5 py-0.5 text-[9px] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-teal-400 ${
                               isCur
                                 ? isLight
-                                  ? 'border-amber-600 bg-amber-100 text-amber-950 font-semibold'
-                                  : 'border-amber-300 bg-amber-500/25 text-amber-100 font-semibold'
+                                  ? 'border-[#d97706] bg-[#fef3c7] font-semibold text-[#78350f]'
+                                  : 'border-amber-300 bg-amber-500/25 font-semibold text-amber-100'
                                 : stItem.status === 'failed'
                                   ? isLight
-                                    ? 'border-rose-500 bg-rose-100 text-rose-900'
+                                    ? 'border-[#be123c] bg-[#ffe4e6] text-[#881337]'
                                     : 'border-rose-500/50 bg-rose-950/60 text-rose-200'
                                   : stItem.status === 'warning'
                                     ? isLight
-                                      ? 'border-amber-500 bg-amber-100 text-amber-900'
+                                      ? 'border-[#d97706] bg-[#fef3c7] text-[#78350f]'
                                       : 'border-amber-500/40 bg-amber-950/40 text-amber-200'
                                     : stItem.status === 'pending'
                                       ? isLight
-                                        ? 'border-slate-400 bg-slate-100 text-slate-700'
+                                        ? 'border-[#94a3b8] bg-[#f1f5f9] text-[#334155]'
                                         : 'border-slate-700 bg-slate-900 text-slate-400'
                                       : isLight
-                                        ? 'border-teal-600 bg-teal-50 text-teal-900'
+                                        ? 'border-[#0d9488] bg-[#ccfbf1] text-[#115e59]'
                                         : 'border-teal-500/40 bg-teal-950/40 text-teal-200'
                             }`}
                           >
@@ -2261,7 +2318,7 @@ export function StratifiedScene3D({
                           aria-label="Frame entire pipeline overview"
                           className={
                             isLight
-                              ? 'border border-amber-600 bg-amber-100 px-1.5 py-0.5 text-[9px] font-medium text-amber-950 hover:bg-amber-200 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-teal-400'
+                              ? 'border border-[#d97706] bg-[#fef3c7] px-1.5 py-0.5 text-[9px] font-semibold text-[#78350f] hover:bg-[#fde68a] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-teal-400'
                               : 'border border-amber-400/50 bg-amber-950/50 px-1.5 py-0.5 text-[9px] text-amber-200 hover:border-amber-300 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-teal-400'
                           }
                         >
@@ -2276,10 +2333,10 @@ export function StratifiedScene3D({
                           className={`border px-1.5 py-0.5 text-[9px] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-teal-400 ${
                             solverInterior
                               ? isLight
-                                ? 'border-emerald-700 bg-emerald-100 font-semibold text-emerald-950'
+                                ? 'border-[#059669] bg-[#d1fae5] font-semibold text-[#065f46]'
                                 : 'border-emerald-300 bg-emerald-500/25 font-semibold text-emerald-100'
                               : isLight
-                                ? 'border-cyan-700 bg-cyan-50 font-medium text-cyan-950 hover:bg-cyan-100'
+                                ? 'border-[#0e7490] bg-[#cffafe] font-medium text-[#155e75] hover:bg-[#a5f3fc]'
                                 : 'border-cyan-500/45 bg-cyan-950/60 text-cyan-200 hover:border-cyan-300'
                           }`}
                         >
@@ -2296,33 +2353,33 @@ export function StratifiedScene3D({
                     const speedTag = interiorSpeed < 1 ? `${interiorSpeed}x slow-mo` : '1x real-time';
                     const sourceProv = kf.source_label ?? (kf.source_line ? `line ${kf.source_line}` : null);
                     return (
-                      <div className={`space-y-1.5 border p-2 text-[10px] ${
-                        isLight ? 'border-emerald-700/60 bg-white/95 text-slate-900' : 'border-emerald-500/40 bg-slate-900/90 text-slate-200'
+                      <div className={`space-y-1 border p-1.5 text-[10px] ${
+                        isLight ? 'border-[#059669] bg-[#ffffff] text-[#0f172a]' : 'border-emerald-500/40 bg-slate-900/90 text-slate-200'
                       }`}>
                         <div className="flex flex-wrap items-center justify-between gap-1">
-                          <span className={`font-semibold ${isLight ? 'text-emerald-900' : 'text-emerald-300'}`}>
+                          <span className={`font-semibold ${isLight ? 'text-[#065f46]' : 'text-emerald-300'}`}>
                             Z=2 Solver Interior ({kf.step_index + 1}/{comp.totalSteps}) · {kf.recorded_clock_label} / {totalClockLabel} · {speedTag}
                           </span>
                           <span className={`border px-1 py-0.5 text-[9px] font-semibold ${
                             comp.isGapClosed
                               ? isLight
-                                ? 'border-emerald-700 bg-emerald-100 text-emerald-950'
+                                ? 'border-[#059669] bg-[#d1fae5] text-[#065f46]'
                                 : 'border-emerald-400/50 bg-emerald-950/60 text-emerald-200'
                               : isLight
-                                ? 'border-cyan-700 bg-cyan-50 text-cyan-950'
+                                ? 'border-[#0e7490] bg-[#cffafe] text-[#155e75]'
                                 : 'border-cyan-500/40 bg-cyan-950/60 text-cyan-200'
                           }`}>
                             {comp.isGapClosed ? 'OPTIMAL PROVED · Gap: 0' : comp.boundSide === 'ceiling' ? 'MAXIMIZE CEILING' : 'MINIMIZE FLOOR'}
                           </span>
                         </div>
-                        <div className={`flex flex-wrap items-center gap-2 font-mono text-[9px] ${isLight ? 'text-slate-800' : 'text-slate-200'}`}>
+                        <div className={`flex flex-wrap items-center gap-2 font-mono text-[9px] ${isLight ? 'text-[#0f172a]' : 'text-slate-200'}`}>
                           <span>Worker: {kf.worker}</span>
                           <span>Best: {formatSolverMetric(kf.incumbent_objective)}</span>
                           <span>Bound: {formatSolverMetric(kf.best_bound)}</span>
                           <span>Gap: {formatSolverMetric(kf.gap_abs)}</span>
                           {!kf.schedule_moved && kf.event_kind !== 'search_start' && (
                             <span className={`border px-1 font-semibold ${
-                              isLight ? 'border-amber-600 bg-amber-100 text-amber-950' : 'border-amber-400/50 bg-amber-950/60 text-amber-200'
+                              isLight ? 'border-[#d97706] bg-[#fef3c7] text-[#78350f]' : 'border-amber-400/50 bg-amber-950/60 text-amber-200'
                             }`}>
                               Stationary best
                             </span>
@@ -2331,14 +2388,14 @@ export function StratifiedScene3D({
                         {sourceProv && (
                           <div
                             title={kf.source_line ? `Source log line ${kf.source_line}` : undefined}
-                            className={`truncate font-mono text-[9px] ${isLight ? 'text-slate-700' : 'text-sky-200/90'}`}
+                            className={`truncate font-mono text-[9px] ${isLight ? 'text-[#0c4a6e]' : 'text-sky-200/90'}`}
                           >
                             Source: {sourceProv}
                           </div>
                         )}
-                        <div className={isLight ? 'text-slate-700' : 'text-slate-300'}>{kf.caption}</div>
+                        <div className={isLight ? 'text-[#334155]' : 'text-slate-300'}>{kf.caption}</div>
                         {comp.waypoints.length > 1 && onStepSolverStep && (
-                          <div className="flex max-h-14 flex-wrap items-center gap-1 overflow-y-auto pt-0.5">
+                          <div className="flex max-h-12 flex-wrap items-center gap-1 overflow-y-auto pt-0.5">
                             {comp.waypoints.map((wp) => (
                               <button
                                 key={wp.stepIndex}
@@ -2349,14 +2406,14 @@ export function StratifiedScene3D({
                                 className={`border px-1 py-0.5 text-[9px] ${
                                   wp.active
                                     ? isLight
-                                      ? 'border-emerald-700 bg-emerald-100 font-semibold text-emerald-950'
+                                      ? 'border-[#059669] bg-[#d1fae5] font-semibold text-[#065f46]'
                                       : 'border-emerald-300 bg-emerald-500/25 font-semibold text-emerald-100'
                                     : wp.isImprovement
                                       ? isLight
-                                        ? 'border-teal-600 bg-teal-50 text-teal-950'
+                                        ? 'border-[#0d9488] bg-[#ccfbf1] text-[#115e59]'
                                         : 'border-teal-500/40 bg-teal-950/40 text-teal-200'
                                       : isLight
-                                        ? 'border-slate-300 bg-slate-100 text-slate-700'
+                                        ? 'border-[#94a3b8] bg-[#f1f5f9] text-[#0f172a]'
                                         : 'border-slate-700 bg-slate-950 text-slate-400'
                                 }`}
                               >
@@ -2369,11 +2426,11 @@ export function StratifiedScene3D({
                           <div className="flex flex-wrap items-center gap-1">
                             {onStepSolverStep && (
                               <>
-                                <button type="button" onClick={() => onStepSolverStep({ index: 0 })} aria-label="First solver interior step" className={`border px-1.5 py-0.5 ${isLight ? 'border-slate-400 bg-slate-100 text-slate-900 hover:border-emerald-700' : 'border-slate-700 bg-slate-950 text-slate-200 hover:border-emerald-400'}`}>|&lt;</button>
-                                <button type="button" onClick={() => onStepSolverStep(-1)} aria-label="Previous solver interior step" className={`border px-1.5 py-0.5 ${isLight ? 'border-slate-400 bg-slate-100 text-slate-900 hover:border-emerald-700' : 'border-slate-700 bg-slate-950 text-slate-200 hover:border-emerald-400'}`}>Prev</button>
-                                <button type="button" onClick={() => setInteriorPlaying((v) => !v)} className={`border px-1.5 py-0.5 font-semibold ${isLight ? 'border-emerald-700 bg-emerald-100 text-emerald-950' : 'border-emerald-500/40 bg-emerald-950/60 text-emerald-200'}`}>{interiorPlaying ? 'Pause' : 'Play'}</button>
-                                <button type="button" onClick={() => onStepSolverStep(1)} aria-label="Next solver interior step" className={`border px-1.5 py-0.5 ${isLight ? 'border-slate-400 bg-slate-100 text-slate-900 hover:border-emerald-700' : 'border-slate-700 bg-slate-950 text-slate-200 hover:border-emerald-400'}`}>Next</button>
-                                <button type="button" onClick={() => onStepSolverStep({ index: Math.max(0, comp.totalSteps - 1) })} aria-label="Last solver interior step" className={`border px-1.5 py-0.5 ${isLight ? 'border-slate-400 bg-slate-100 text-slate-900 hover:border-emerald-700' : 'border-slate-700 bg-slate-950 text-slate-200 hover:border-emerald-400'}`}>&gt;|</button>
+                                <button type="button" onClick={() => onStepSolverStep({ index: 0 })} aria-label="First solver interior step" className={`border px-1.5 py-0.5 ${isLight ? 'border-[#94a3b8] bg-[#f1f5f9] text-[#0f172a] hover:border-[#059669]' : 'border-slate-700 bg-slate-950 text-slate-200 hover:border-emerald-400'}`}>|&lt;</button>
+                                <button type="button" onClick={() => onStepSolverStep(-1)} aria-label="Previous solver interior step" className={`border px-1.5 py-0.5 ${isLight ? 'border-[#94a3b8] bg-[#f1f5f9] text-[#0f172a] hover:border-[#059669]' : 'border-slate-700 bg-slate-950 text-slate-200 hover:border-emerald-400'}`}>Prev</button>
+                                <button type="button" onClick={() => setInteriorPlaying((v) => !v)} className={`border px-1.5 py-0.5 font-semibold ${isLight ? 'border-[#059669] bg-[#d1fae5] text-[#065f46]' : 'border-emerald-500/40 bg-emerald-950/60 text-emerald-200'}`}>{interiorPlaying ? 'Pause' : 'Play'}</button>
+                                <button type="button" onClick={() => onStepSolverStep(1)} aria-label="Next solver interior step" className={`border px-1.5 py-0.5 ${isLight ? 'border-[#94a3b8] bg-[#f1f5f9] text-[#0f172a] hover:border-[#059669]' : 'border-slate-700 bg-slate-950 text-slate-200 hover:border-emerald-400'}`}>Next</button>
+                                <button type="button" onClick={() => onStepSolverStep({ index: Math.max(0, comp.totalSteps - 1) })} aria-label="Last solver interior step" className={`border px-1.5 py-0.5 ${isLight ? 'border-[#94a3b8] bg-[#f1f5f9] text-[#0f172a] hover:border-[#059669]' : 'border-slate-700 bg-slate-950 text-slate-200 hover:border-emerald-400'}`}>&gt;|</button>
                               </>
                             )}
                           </div>
@@ -2387,10 +2444,10 @@ export function StratifiedScene3D({
                                 className={`border px-1 py-0.5 text-[9px] ${
                                   interiorSpeed === spd
                                     ? isLight
-                                      ? 'border-sky-700 bg-sky-100 font-semibold text-sky-950'
+                                      ? 'border-[#0284c7] bg-[#e0f2fe] font-semibold text-[#0c4a6e]'
                                       : 'border-sky-400 bg-sky-500/25 font-semibold text-sky-100'
                                     : isLight
-                                      ? 'border-slate-300 bg-slate-100 text-slate-700'
+                                      ? 'border-[#94a3b8] bg-[#f1f5f9] text-[#334155]'
                                       : 'border-slate-700 bg-slate-950 text-slate-400'
                                 }`}
                               >
@@ -2400,30 +2457,30 @@ export function StratifiedScene3D({
                           </div>
                         </div>
                         {activeSolverTelemetry.telemetry_tier === 'stock_log' ? (
-                          <div className={`text-[9px] ${isLight ? 'text-slate-600' : 'text-slate-400'}`}>
+                          <div className={`text-[9px] ${isLight ? 'text-[#334155]' : 'text-slate-400'}`}>
                             Stock console log: incumbent &amp; bound trajectory only (0 rule bricks synthesized).
                           </div>
                         ) : comp.hasTier2Details && (
-                          <div className="space-y-1 border-t border-slate-700/40 pt-1 text-[9px]">
+                          <div className={`space-y-1 border-t pt-1 text-[9px] ${isLight ? 'border-[#cbd5e1]' : 'border-slate-700/40'}`}>
                             {comp.changedChoices.length > 0 && (
                               <div className="flex flex-wrap gap-1">
-                                <span className={`font-semibold ${isLight ? 'text-sky-900' : 'text-sky-300'}`}>Choice Δ:</span>
+                                <span className={`font-semibold ${isLight ? 'text-[#0c4a6e]' : 'text-sky-300'}`}>Choice Δ:</span>
                                 {comp.changedChoices.slice(0, 4).map((ch, idx) => (
-                                  <span key={idx} className={`border px-1 ${isLight ? 'border-sky-600 bg-sky-50 text-sky-950' : 'border-sky-500/40 bg-sky-950/60 text-sky-200'}`}>{ch}</span>
+                                  <span key={idx} className={`border px-1 ${isLight ? 'border-[#0284c7] bg-[#e0f2fe] text-[#0c4a6e]' : 'border-sky-500/40 bg-sky-950/60 text-sky-200'}`}>{ch}</span>
                                 ))}
                               </div>
                             )}
                             {comp.forcedRipples.length > 0 && (
                               <div className="flex flex-wrap gap-1">
-                                <span className={`font-semibold ${isLight ? 'text-amber-900' : 'text-amber-300'}`}>Forced Ripples:</span>
+                                <span className={`font-semibold ${isLight ? 'text-[#78350f]' : 'text-amber-300'}`}>Forced Ripples:</span>
                                 {comp.forcedRipples.slice(0, 4).map((rp, idx) => (
-                                  <span key={idx} className={`border px-1 ${isLight ? 'border-amber-600 bg-amber-50 text-amber-950' : 'border-amber-500/40 bg-amber-950/60 text-amber-200'}`}>{rp}</span>
+                                  <span key={idx} className={`border px-1 ${isLight ? 'border-[#d97706] bg-[#fef3c7] text-[#78350f]' : 'border-amber-500/40 bg-amber-950/60 text-amber-200'}`}>{rp}</span>
                                 ))}
                               </div>
                             )}
                             {comp.bricks.length > 0 && (
                               <div className="flex flex-wrap gap-1">
-                                <span className={`font-semibold ${isLight ? 'text-emerald-900' : 'text-emerald-300'}`}>Rule Deltas:</span>
+                                <span className={`font-semibold ${isLight ? 'text-[#065f46]' : 'text-emerald-300'}`}>Rule Deltas:</span>
                                 {comp.bricks.slice(0, 6).map((br) => (
                                   <button
                                     key={br.sample.brick_id}
@@ -2431,7 +2488,7 @@ export function StratifiedScene3D({
                                     disabled={!br.sample.node_id}
                                     onClick={() => br.sample.node_id && onSelectNode(br.sample.node_id)}
                                     className={`border px-1 ${
-                                      isLight ? 'border-slate-400 bg-slate-100 text-slate-900' : 'border-slate-700 bg-slate-950 text-slate-200'
+                                      isLight ? 'border-[#64748b] bg-[#f1f5f9] text-[#0f172a]' : 'border-slate-700 bg-slate-950 text-slate-200'
                                     } ${br.sample.node_id ? 'hover:border-teal-400 cursor-pointer' : 'cursor-default'}`}
                                   >
                                     {br.label}
@@ -2440,7 +2497,7 @@ export function StratifiedScene3D({
                               </div>
                             )}
                             {comp.transfers.length > 0 && (
-                              <div className={`text-[9px] ${isLight ? 'text-rose-900' : 'text-rose-200'}`}>
+                              <div className={`text-[9px] ${isLight ? 'text-[#881337]' : 'text-rose-200'}`}>
                                 {comp.transfers.slice(0, 3).map((t) => `${t.transfer.from_brick_id}→${t.transfer.to_brick_id} (${t.label})`).join(' · ')}
                               </div>
                             )}
@@ -2455,7 +2512,9 @@ export function StratifiedScene3D({
                         type="button"
                         onClick={() => onStepAgentTimeline({ index: 0 })}
                         aria-label="First tour or chronicle step"
-                        className="min-h-6 border border-slate-700 bg-slate-900 px-1.5 py-0.5 text-slate-200 hover:border-teal-400 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-teal-400"
+                        className={`min-h-6 border px-1.5 py-0.5 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-teal-400 ${
+                          isLight ? 'border-[#94a3b8] bg-[#f1f5f9] text-[#0f172a]' : 'border-slate-700 bg-slate-900 text-slate-200 hover:border-teal-400'
+                        }`}
                       >
                         |&lt;
                       </button>
@@ -2465,7 +2524,9 @@ export function StratifiedScene3D({
                         type="button"
                         onClick={() => onStepAgentTimeline(-1)}
                         aria-label="Previous tour or chronicle step"
-                        className="min-h-6 border border-slate-700 bg-slate-900 px-2 py-0.5 text-slate-200 hover:border-teal-400 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-teal-400"
+                        className={`min-h-6 border px-2 py-0.5 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-teal-400 ${
+                          isLight ? 'border-[#94a3b8] bg-[#f1f5f9] text-[#0f172a]' : 'border-slate-700 bg-slate-900 text-slate-200 hover:border-teal-400'
+                        }`}
                       >
                         Prev
                       </button>
@@ -2475,7 +2536,11 @@ export function StratifiedScene3D({
                         type="button"
                         onClick={onToggleAgentPlay}
                         aria-label={agentTimelinePlaying ? 'Pause walkthrough' : 'Play walkthrough'}
-                        className="flex min-h-6 items-center gap-1 border border-teal-500/40 bg-teal-950/70 px-2 py-0.5 text-teal-200 hover:border-teal-300 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-teal-400"
+                        className={`flex min-h-6 items-center gap-1 border px-2 py-0.5 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-teal-400 ${
+                          isLight
+                            ? 'border-[#0d9488] bg-[#ccfbf1] font-semibold text-[#115e59]'
+                            : 'border-teal-500/40 bg-teal-950/70 text-teal-200 hover:border-teal-300'
+                        }`}
                       >
                         {agentTimelinePlaying ? (
                           <Pause className="h-3 w-3" />
@@ -2490,7 +2555,9 @@ export function StratifiedScene3D({
                         type="button"
                         onClick={() => onStepAgentTimeline(1)}
                         aria-label="Next tour or chronicle step"
-                        className="min-h-6 border border-slate-700 bg-slate-900 px-2 py-0.5 text-slate-200 hover:border-teal-400 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-teal-400"
+                        className={`min-h-6 border px-2 py-0.5 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-teal-400 ${
+                          isLight ? 'border-[#94a3b8] bg-[#f1f5f9] text-[#0f172a]' : 'border-slate-700 bg-slate-900 text-slate-200 hover:border-teal-400'
+                        }`}
                       >
                         Next
                       </button>
@@ -2502,7 +2569,9 @@ export function StratifiedScene3D({
                           onStepAgentTimeline({ index: Math.max(0, agentTimelineItems.length - 1) })
                         }
                         aria-label="Last tour or chronicle step"
-                        className="min-h-6 border border-slate-700 bg-slate-900 px-1.5 py-0.5 text-slate-200 hover:border-teal-400 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-teal-400"
+                        className={`min-h-6 border px-1.5 py-0.5 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-teal-400 ${
+                          isLight ? 'border-[#94a3b8] bg-[#f1f5f9] text-[#0f172a]' : 'border-slate-700 bg-slate-900 text-slate-200 hover:border-teal-400'
+                        }`}
                       >
                         &gt;|
                       </button>
@@ -2512,7 +2581,9 @@ export function StratifiedScene3D({
                         type="button"
                         aria-expanded={showHudSubsteps}
                         onClick={() => setShowHudSubsteps((v) => !v)}
-                        className="min-h-6 border border-sky-500/40 bg-sky-950/60 px-2 py-0.5 text-sky-200 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-teal-400"
+                        className={`min-h-6 border px-2 py-0.5 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-teal-400 ${
+                          isLight ? 'border-[#0284c7] bg-[#e0f2fe] text-[#0c4a6e]' : 'border-sky-500/40 bg-sky-950/60 text-sky-200'
+                        }`}
                       >
                         {showHudSubsteps ? 'Hide' : 'Substeps'} ({curStep.substeps.length})
                       </button>
@@ -2522,7 +2593,11 @@ export function StratifiedScene3D({
                         type="button"
                         onClick={onExitAgentTimeline}
                         aria-label="Exit tour or chronicle playback"
-                        className="min-h-6 border border-rose-500/40 bg-rose-950/70 px-2 py-0.5 text-rose-200 hover:border-rose-300 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-teal-400"
+                        className={`min-h-6 border px-2 py-0.5 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-teal-400 ${
+                          isLight
+                            ? 'border-[#be123c] bg-[#ffe4e6] text-[#881337]'
+                            : 'border-rose-500/40 bg-rose-950/70 text-rose-200 hover:border-rose-300'
+                        }`}
                       >
                         Exit
                       </button>
@@ -2578,7 +2653,7 @@ export function StratifiedScene3D({
                   className={`border px-1.5 py-0.5 text-[10px] ${
                     isCur
                       ? isLight
-                        ? 'border-amber-600 bg-amber-100 text-amber-950 font-semibold'
+                        ? 'border-[#d97706] bg-[#fef3c7] font-semibold text-[#78350f]'
                         : 'border-amber-300 bg-amber-500/25 text-amber-100'
                       : 'border-slate-700 bg-slate-900 text-slate-200 hover:border-teal-400'
                   }`}

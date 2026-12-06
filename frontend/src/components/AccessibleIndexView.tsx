@@ -238,8 +238,12 @@ export function AccessibleIndexView({
                   onClick={onToggleAgentFollow}
                   className={`min-h-6 border px-2.5 py-0.5 font-mono text-xs focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-teal-400 ${
                     agentCameraState.liveFollowing && agentCameraState.followMode === 'following'
-                      ? 'border-teal-400/60 bg-teal-500/20 text-teal-200'
-                      : 'border-amber-400/60 bg-amber-950/70 text-amber-200'
+                      ? isLight
+                        ? 'border-[#0d9488] bg-[#ccfbf1] text-[#115e59]'
+                        : 'border-teal-400/60 bg-teal-500/20 text-teal-200'
+                      : isLight
+                        ? 'border-[#d97706] bg-[#fef3c7] text-[#78350f]'
+                        : 'border-amber-400/60 bg-amber-950/70 text-amber-200'
                   }`}
                 >
                   Live Follow:{' '}
@@ -255,10 +259,10 @@ export function AccessibleIndexView({
                 className={`min-h-6 border px-2.5 py-0.5 font-mono text-xs font-semibold focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-teal-400 ${
                   agentCameraState.followMode === 'following'
                     ? isLight
-                      ? 'border-teal-700 bg-teal-50 text-teal-950'
+                      ? 'border-[#0d9488] bg-[#ccfbf1] text-[#115e59]'
                       : 'border-teal-400/60 bg-teal-500/20 text-teal-200'
                     : isLight
-                      ? 'border-amber-600 bg-amber-100 text-amber-950'
+                      ? 'border-[#d97706] bg-[#fef3c7] text-[#78350f]'
                       : 'border-amber-400/80 bg-amber-950/90 text-amber-100'
                 }`}
               >
@@ -405,7 +409,7 @@ export function AccessibleIndexView({
                     aria-label="Frame entire pipeline overview"
                     className={`min-h-6 border px-2 py-0.5 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-teal-400 ${
                       isLight
-                        ? 'border-amber-600 bg-amber-100 font-medium text-amber-950 hover:bg-amber-200'
+                        ? 'border-[#d97706] bg-[#fef3c7] font-semibold text-[#78350f] hover:bg-[#fde68a]'
                         : 'border-amber-400/50 bg-amber-950/50 text-amber-200 hover:border-amber-300'
                     }`}
                   >
@@ -420,10 +424,10 @@ export function AccessibleIndexView({
                     className={`min-h-6 border px-2 py-0.5 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-teal-400 ${
                       solverInterior
                         ? isLight
-                          ? 'border-emerald-700 bg-emerald-100 font-semibold text-emerald-950'
+                          ? 'border-[#059669] bg-[#d1fae5] font-semibold text-[#065f46]'
                           : 'border-emerald-300 bg-emerald-500/25 font-semibold text-emerald-100'
                         : isLight
-                          ? 'border-cyan-700 bg-cyan-50 font-medium text-cyan-950 hover:bg-cyan-100'
+                          ? 'border-[#0e7490] bg-[#cffafe] font-medium text-[#155e75] hover:bg-[#a5f3fc]'
                           : 'border-cyan-500/45 bg-cyan-950/60 text-cyan-200 hover:border-cyan-300'
                     }`}
                   >
@@ -521,65 +525,65 @@ export function AccessibleIndexView({
               const totalClockLabel = kfs[Math.max(0, kfs.length - 1)]?.recorded_clock_label ?? curKf.recorded_clock_label;
               const sourceProv = curKf.source_label ?? (curKf.source_line ? `line ${curKf.source_line}` : null);
               return (
-                <div className={`mt-2 space-y-2 border p-2.5 ${isLight ? 'border-emerald-700/50 bg-white text-slate-900' : 'border-emerald-500/35 bg-slate-950/90 text-slate-200'}`}>
+                <div className={`mt-2 space-y-2 border p-2.5 ${isLight ? 'border-[#059669] bg-[#ffffff] text-[#0f172a]' : 'border-emerald-500/35 bg-slate-950/90 text-slate-200'}`}>
                   <div className="flex flex-wrap items-center justify-between gap-2">
-                    <span className={`font-semibold ${isLight ? 'text-emerald-900' : 'text-emerald-300'}`}>
+                    <span className={`font-semibold ${isLight ? 'text-[#065f46]' : 'text-emerald-300'}`}>
                       Z=2 Solver Interior ({tel.telemetry_tier}, {tel.optimization_direction}) · {kfs.length} keyframes · {comp.boundLabel}
                     </span>
                     {onStepSolverStep && (
                       <div className="flex flex-wrap items-center gap-1">
-                        <button type="button" onClick={() => onStepSolverStep({ index: 0 })} className={`border px-1.5 py-0.5 ${isLight ? 'border-slate-400 bg-slate-100 text-slate-900' : 'border-slate-700 bg-slate-900 text-slate-200'}`}>|&lt;</button>
-                        <button type="button" onClick={() => onStepSolverStep(-1)} className={`border px-2 py-0.5 ${isLight ? 'border-slate-400 bg-slate-100 text-slate-900' : 'border-slate-700 bg-slate-900 text-slate-200'}`}>Prev</button>
-                        <button type="button" onClick={() => onStepSolverStep(1)} className={`border px-2 py-0.5 ${isLight ? 'border-slate-400 bg-slate-100 text-slate-900' : 'border-slate-700 bg-slate-900 text-slate-200'}`}>Next</button>
-                        <button type="button" onClick={() => onStepSolverStep({ index: Math.max(0, kfs.length - 1) })} className={`border px-1.5 py-0.5 ${isLight ? 'border-slate-400 bg-slate-100 text-slate-900' : 'border-slate-700 bg-slate-900 text-slate-200'}`}>&gt;|</button>
+                        <button type="button" onClick={() => onStepSolverStep({ index: 0 })} className={`border px-1.5 py-0.5 ${isLight ? 'border-[#94a3b8] bg-[#f1f5f9] text-[#0f172a]' : 'border-slate-700 bg-slate-900 text-slate-200'}`}>|&lt;</button>
+                        <button type="button" onClick={() => onStepSolverStep(-1)} className={`border px-2 py-0.5 ${isLight ? 'border-[#94a3b8] bg-[#f1f5f9] text-[#0f172a]' : 'border-slate-700 bg-slate-900 text-slate-200'}`}>Prev</button>
+                        <button type="button" onClick={() => onStepSolverStep(1)} className={`border px-2 py-0.5 ${isLight ? 'border-[#94a3b8] bg-[#f1f5f9] text-[#0f172a]' : 'border-slate-700 bg-slate-900 text-slate-200'}`}>Next</button>
+                        <button type="button" onClick={() => onStepSolverStep({ index: Math.max(0, kfs.length - 1) })} className={`border px-1.5 py-0.5 ${isLight ? 'border-[#94a3b8] bg-[#f1f5f9] text-[#0f172a]' : 'border-slate-700 bg-slate-900 text-slate-200'}`}>&gt;|</button>
                       </div>
                     )}
                   </div>
-                  <div className={`flex flex-wrap items-center gap-2 text-[11px] ${isLight ? 'text-slate-800' : 'text-slate-200'}`}>
+                  <div className={`flex flex-wrap items-center gap-2 text-[11px] ${isLight ? 'text-[#0f172a]' : 'text-slate-200'}`}>
                     <span>Clock: <strong>{curKf.recorded_clock_label} / {totalClockLabel}</strong></span>
                     <span>Worker: {curKf.worker}</span>
                     <span>Best: {formatSolverMetric(curKf.incumbent_objective)}</span>
                     <span>Bound: {formatSolverMetric(curKf.best_bound)}</span>
                     <span>Gap: {formatSolverMetric(curKf.gap_abs)}</span>
                     {!curKf.schedule_moved && curKf.event_kind !== 'search_start' && (
-                      <span className={`border px-1.5 py-0.5 text-[10px] font-semibold ${isLight ? 'border-amber-600 bg-amber-100 text-amber-950' : 'border-amber-400/50 bg-amber-950/60 text-amber-200'}`}>
+                      <span className={`border px-1.5 py-0.5 text-[10px] font-semibold ${isLight ? 'border-[#d97706] bg-[#fef3c7] text-[#78350f]' : 'border-amber-400/50 bg-amber-950/60 text-amber-200'}`}>
                         Stationary best
                       </span>
                     )}
                   </div>
                   {sourceProv && (
-                    <div className={`text-[11px] ${isLight ? 'text-sky-900' : 'text-sky-200'}`}>
+                    <div className={`text-[11px] ${isLight ? 'text-[#0c4a6e]' : 'text-sky-200'}`}>
                       Source Provenance: <strong>{sourceProv}</strong>
                     </div>
                   )}
                   {tel.telemetry_tier === 'stock_log' ? (
-                    <div className={`text-[11px] ${isLight ? 'text-slate-600' : 'text-slate-400'}`}>
+                    <div className={`text-[11px] ${isLight ? 'text-[#334155]' : 'text-slate-400'}`}>
                       Stock console log: incumbent &amp; bound trajectory only (0 rule bricks or variable ripples synthesized).
                     </div>
                   ) : comp.hasTier2Details && (
-                    <div className="space-y-1.5 border-t border-slate-700/40 pt-1.5 text-[11px]">
+                    <div className={`space-y-1.5 border-t pt-1.5 text-[11px] ${isLight ? 'border-[#cbd5e1]' : 'border-slate-700/40'}`}>
                       {comp.changedChoices.length > 0 && (
                         <div>
-                          <strong className={isLight ? 'text-sky-900' : 'text-sky-300'}>Changed Choices:</strong>{' '}
+                          <strong className={isLight ? 'text-[#0c4a6e]' : 'text-sky-300'}>Changed Choices:</strong>{' '}
                           {comp.changedChoices.join(' · ')}
                         </div>
                       )}
                       {comp.forcedRipples.length > 0 && (
                         <div>
-                          <strong className={isLight ? 'text-amber-900' : 'text-amber-300'}>Forced Ripples:</strong>{' '}
+                          <strong className={isLight ? 'text-[#78350f]' : 'text-amber-300'}>Forced Ripples:</strong>{' '}
                           {comp.forcedRipples.join(' · ')}
                         </div>
                       )}
                       {comp.bricks.length > 0 && (
                         <div className="flex flex-wrap items-center gap-1.5">
-                          <strong className={isLight ? 'text-emerald-900' : 'text-emerald-300'}>Rule Deltas:</strong>
+                          <strong className={isLight ? 'text-[#065f46]' : 'text-emerald-300'}>Rule Deltas:</strong>
                           {comp.bricks.map((br) => (
                             <button
                               key={br.sample.brick_id}
                               type="button"
                               disabled={!br.sample.node_id}
                               onClick={() => br.sample.node_id && onSelectNode(br.sample.node_id)}
-                              className={`border px-1.5 py-0.5 text-[10px] ${isLight ? 'border-slate-400 bg-slate-100 text-slate-900' : 'border-slate-700 bg-slate-900 text-slate-200'} ${br.sample.node_id ? 'hover:border-teal-400 cursor-pointer' : 'cursor-default'}`}
+                              className={`border px-1.5 py-0.5 text-[10px] ${isLight ? 'border-[#64748b] bg-[#f1f5f9] text-[#0f172a]' : 'border-slate-700 bg-slate-900 text-slate-200'} ${br.sample.node_id ? 'hover:border-teal-400 cursor-pointer' : 'cursor-default'}`}
                             >
                               {br.label}
                             </button>
@@ -587,7 +591,7 @@ export function AccessibleIndexView({
                         </div>
                       )}
                       {comp.transfers.length > 0 && (
-                        <div className={isLight ? 'text-rose-900' : 'text-rose-200'}>
+                        <div className={isLight ? 'text-[#881337]' : 'text-rose-200'}>
                           <strong>Frustration Tradeoffs:</strong>{' '}
                           {comp.transfers.map((t) => `${t.transfer.from_brick_id} → ${t.transfer.to_brick_id} (${t.label})`).join(' · ')}
                         </div>
@@ -598,7 +602,7 @@ export function AccessibleIndexView({
                     <table className="w-full border-collapse text-left text-[11px]">
                       <caption className="sr-only">Solver Interior Trajectory Keyframes</caption>
                       <thead>
-                        <tr className={`border-b ${isLight ? 'border-slate-300 text-slate-700' : 'border-slate-800 text-slate-400'}`}>
+                        <tr className={`border-b ${isLight ? 'border-[#cbd5e1] text-[#334155]' : 'border-slate-800 text-slate-400'}`}>
                           <th className="py-1 pr-2">#</th>
                           <th className="py-1 pr-2">Clock</th>
                           <th className="py-1 pr-2">Event</th>
@@ -617,10 +621,10 @@ export function AccessibleIndexView({
                             className={`${onStepSolverStep ? 'cursor-pointer' : ''} ${
                               kf.step_index === solverStep
                                 ? isLight
-                                  ? 'bg-emerald-100 font-semibold text-emerald-950'
+                                  ? 'bg-[#d1fae5] font-semibold text-[#065f46]'
                                   : 'bg-emerald-950/40 text-emerald-100'
                                 : isLight
-                                  ? 'text-slate-800 hover:bg-slate-100'
+                                  ? 'text-[#0f172a] hover:bg-[#f1f5f9]'
                                   : 'text-slate-300 hover:bg-slate-900/60'
                             }`}
                           >
@@ -638,7 +642,7 @@ export function AccessibleIndexView({
                     </table>
                   </div>
                   {(tel.workers?.length ?? 0) > 0 && (
-                    <div className={`text-[11px] ${isLight ? 'text-slate-700' : 'text-slate-300'}`}>
+                    <div className={`text-[11px] ${isLight ? 'text-[#334155]' : 'text-slate-300'}`}>
                       Portfolio Workers: {comp.workers.map((w) => `${w.label} (${Math.round(w.shareRatio * 100)}%)`).join(' · ')}
                     </div>
                   )}
