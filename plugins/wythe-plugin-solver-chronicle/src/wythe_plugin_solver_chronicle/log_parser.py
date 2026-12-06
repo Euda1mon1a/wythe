@@ -195,6 +195,9 @@ class ValidationDiagnostic:
     domain_bounds: tuple[int, int] | None = None
 
 
+OptimizationDirection = Literal["maximize", "minimize", "unknown"]
+
+
 @dataclass(frozen=True)
 class IncumbentStep:
     step_index: int
@@ -205,6 +208,17 @@ class IncumbentStep:
     source: Literal["solve_log", "telemetry_jsonl"] = "solve_log"
     lns_accepted: int | None = None
     lns_trials: int | None = None
+    line_no: int | None = None
+
+
+@dataclass(frozen=True)
+class BoundUpdateStep:
+    wall_time: float
+    best_bound: float
+    objective: float | None = None
+    line_no: int | None = None
+    worker: str = "bound"
+    source: Literal["solve_log", "telemetry_jsonl"] = "solve_log"
 
 
 @dataclass(frozen=True)
@@ -220,6 +234,13 @@ class SolverRunSummary:
     walltime: float | None = None
     closed_by_presolve: bool = False
     root_lp_infeasible: bool = False
+    optimization_direction: OptimizationDirection = "unknown"
+    incumbents: tuple[IncumbentStep, ...] = ()
+    bound_updates: tuple[BoundUpdateStep, ...] = ()
+    response_summary_complete: bool = False
+    workers_configured: int | None = None
+    portfolio_subsolvers: tuple[str, ...] = ()
+    max_observed_walltime: float = 0.0
 
 
 @dataclass(frozen=True)
@@ -279,7 +300,10 @@ class ParsedSolverSession:
     portfolio_subsolvers: tuple[str, ...] = ()
     root_lp_infeasible: bool = False
     incumbents: tuple[IncumbentStep, ...] = ()
+    bound_updates: tuple[BoundUpdateStep, ...] = ()
     best_bound_history: tuple[tuple[float, float], ...] = ()
+    optimization_direction: OptimizationDirection = "unknown"
+    has_complete_response_summary: bool = False
     validation_errors: tuple[ValidationDiagnostic, ...] = ()
     coefficient_ranges: tuple[tuple[str, float, float], ...] = ()
     lns_zero_acceptance_workers: tuple[str, ...] = ()
@@ -326,12 +350,12 @@ _COEFF_RANGE_RE = re.compile(
 )
 _INCUMBENT_RE = re.compile(
     r"^#(\d+)\s+([\d.]+)s\s+best:([+-]?(?:\d+(?:\.\d+)?(?:e[+-]?\d+)?|inf))\s+"
-    r"next:\[\s*([^,\]]*)\s*,\s*([^\]]*)\]\s*(.*)$",
+    r"next:\[\s*([^,\]]*)\s*(?:,\s*([^\]]*))?\]\s*(.*)$",
     re.IGNORECASE,
 )
 _BOUND_RE = re.compile(
     r"^#Bound\s+([\d.]+)s\s+best:([+-]?(?:\d+(?:\.\d+)?(?:e[+-]?\d+)?|inf))\s+"
-    r"next:\[\s*([+-]?\d+(?:\.\d+)?(?:e[+-]?\d+)?)\s*,[^\]]*\]\s*(.*)$",
+    r"next:\[\s*([^,\]]*)\s*(?:,\s*([^\]]*))?\]\s*(.*)$",
     re.IGNORECASE,
 )
 _DONE_RE = re.compile(r"^#Done\s+([\d.]+)s\s*(.*)$", re.IGNORECASE)
@@ -373,6 +397,60 @@ def _parse_opt_float(raw: str) -> float | None:
         return None
 
 
+def _resolve_bound_and_direction(
+    best_raw: str,
+    obj: float | None,
+    lo_raw: str | None,
+    hi_raw: str | None,
+    current_dir: OptimizationDirection,
+) -> tuple[float | None, OptimizationDirection]:
+    lo = _parse_opt_float(lo_raw or "")
+    hi = _parse_opt_float(hi_raw or "")
+    empty_next = not (lo_raw or "").strip() and not (hi_raw or "").strip()
+    eff_dir: OptimizationDirection = current_dir
+
+    if obj is not None:
+        if empty_next:
+            return obj, eff_dir
+        if lo is not None and hi is not None:
+            if lo > hi:
+                # Inverted interval (e.g. next:[obj,obj-1] for min or next:[obj+1,obj] for max) means proven optimal.
+                if hi < obj and lo >= obj:
+                    eff_dir = "minimize"
+                elif lo > obj and hi <= obj:
+                    eff_dir = "maximize"
+                return obj, eff_dir
+            if lo >= obj and hi > obj:
+                return hi, "maximize"
+            if lo < obj and hi <= obj:
+                return lo, "minimize"
+            if lo >= obj:
+                return hi, "maximize"
+            return lo, "minimize"
+        if hi is not None:
+            if hi > obj:
+                return hi, "maximize"
+            return hi, eff_dir
+        if lo is not None:
+            if lo < obj:
+                return lo, "minimize"
+            return lo, eff_dir
+        return None, eff_dir
+
+    best_l = best_raw.strip().lower()
+    if best_l in ("-inf",):
+        eff_dir = "maximize"
+        return (hi if hi is not None else lo), eff_dir
+    if best_l in ("inf", "+inf"):
+        eff_dir = "minimize"
+        return (lo if lo is not None else hi), eff_dir
+    if eff_dir == "maximize":
+        return (hi if hi is not None else lo), eff_dir
+    if eff_dir == "minimize":
+        return (lo if lo is not None else hi), eff_dir
+    return (lo if lo is not None else hi), eff_dir
+
+
 class IncrementalSolverLogParser:
     """Single incremental parser driving both live `watch-solver` tailing and offline replay."""
 
@@ -382,8 +460,12 @@ class IncrementalSolverLogParser:
         self._completed_runs: list[SolverRunSummary] = []
         self._run_index = 0
         self._in_run = False
+        self._reset_run_state()
+
+    def _reset_run_state(self) -> None:
         self._model_section: Literal["initial", "expanded", "presolved"] = "initial"
         self._in_summary = False
+        self._summary_complete = False
         self._in_validation_block = False
 
         self._model_name = ""
@@ -410,8 +492,10 @@ class IncrementalSolverLogParser:
         self._done_worker: str = ""
 
         self._incumbents: list[IncumbentStep] = []
+        self._bound_updates: list[BoundUpdateStep] = []
         self._bound_history: list[tuple[float, float]] = []
         self._latest_bound: float | None = None
+        self._optimization_direction: OptimizationDirection = "unknown"
         self._validation_errors: list[ValidationDiagnostic] = []
         self._coeff_ranges: list[tuple[str, float, float]] = []
         self._lns_zero_workers: list[str] = []
@@ -439,13 +523,20 @@ class IncrementalSolverLogParser:
             model_name=self._model_name,
             status=self._run_status,
             objective=self._run_obj,
-            best_bound=self._run_bound,
+            best_bound=self._run_bound if self._run_bound is not None else self._latest_bound,
             booleans=self._run_bools,
             conflicts=self._run_conflicts,
             branches=self._run_branches,
             walltime=self._run_walltime,
             closed_by_presolve=self._run_closed_by_presolve,
             root_lp_infeasible=self._run_root_lp_infeasible,
+            optimization_direction=self._optimization_direction,
+            incumbents=tuple(self._incumbents),
+            bound_updates=tuple(self._bound_updates),
+            response_summary_complete=self._summary_complete,
+            workers_configured=self._workers,
+            portfolio_subsolvers=tuple(self._subsolvers),
+            max_observed_walltime=self._max_walltime,
         )
         if self._completed_runs and self._completed_runs[-1].run_index == idx:
             self._completed_runs[-1] = summary
@@ -473,26 +564,24 @@ class IncrementalSolverLogParser:
         lower = stripped.lower()
 
         if lower.startswith("starting cp-sat solver"):
-            if self._in_run or self._run_status is not None:
+            if (
+                self._in_run
+                or self._run_status is not None
+                or self._model_name
+                or self._incumbents
+                or self._bound_updates
+                or self._presolve_started
+                or self._search_started
+            ):
                 self._flush_current_run()
+                self._reset_run_state()
             self._run_index += 1
             self._in_run = True
-            self._in_summary = False
-            self._in_validation_block = False
-            self._model_section = "initial"
-            self._run_status = None
-            self._run_obj = None
-            self._run_bound = None
-            self._run_bools = None
-            self._run_conflicts = None
-            self._run_branches = None
-            self._run_walltime = None
-            self._run_closed_by_presolve = False
-            self._run_root_lp_infeasible = False
             return
 
         if lower.startswith("cpsolverresponse summary"):
             self._in_summary = True
+            self._summary_complete = False
             self._in_validation_block = False
             return
 
@@ -502,6 +591,8 @@ class IncrementalSolverLogParser:
                 key, val = kv.group(1).lower(), kv.group(2).strip()
                 if key == "status":
                     self._run_status = val.split()[0].upper()
+                    if self._run_status == "MODEL_INVALID":
+                        self._summary_complete = True
                 elif key == "objective":
                     self._run_obj = _parse_opt_float(val)
                 elif key == "best_bound":
@@ -517,8 +608,12 @@ class IncrementalSolverLogParser:
                     if wt is not None:
                         self._run_walltime = wt
                         self._max_walltime = max(self._max_walltime, wt)
+                    self._summary_complete = True
                 self._flush_current_run()
                 return
+            self._in_summary = False
+            if self._run_status is not None:
+                self._summary_complete = True
 
         assump_m = _ASSUMPTIONS_LINE_RE.search(stripped)
         if assump_m:
@@ -683,13 +778,26 @@ class IncrementalSolverLogParser:
             step_no = int(inc.group(1))
             wt = float(inc.group(2))
             obj = _parse_opt_float(inc.group(3))
-            nxt_lo = _parse_opt_float(inc.group(4))
-            worker_raw = inc.group(6).strip() or "portfolio"
+            worker_raw = (inc.group(6) or "").strip() or "portfolio"
             worker = worker_raw.split()[0]
             self._max_walltime = max(self._max_walltime, wt)
-            if nxt_lo is not None:
-                self._latest_bound = nxt_lo
-                self._bound_history.append((wt, nxt_lo))
+            resolved_bnd, next_dir = _resolve_bound_and_direction(
+                inc.group(3), obj, inc.group(4), inc.group(5), self._optimization_direction
+            )
+            self._optimization_direction = next_dir
+            if resolved_bnd is not None:
+                self._latest_bound = resolved_bnd
+                self._bound_history.append((wt, resolved_bnd))
+                self._bound_updates.append(
+                    BoundUpdateStep(
+                        wall_time=wt,
+                        best_bound=resolved_bnd,
+                        objective=obj,
+                        line_no=self._line_count,
+                        worker=worker,
+                        source="solve_log",
+                    )
+                )
             if obj is not None:
                 self._last_incumbent_walltime = wt
                 self._incumbents.append(
@@ -700,6 +808,7 @@ class IncrementalSolverLogParser:
                         best_bound=self._latest_bound,
                         worker=worker,
                         source="solve_log",
+                        line_no=self._line_count,
                     )
                 )
             return
@@ -708,10 +817,27 @@ class IncrementalSolverLogParser:
         if bnd:
             self._search_started = True
             wt = float(bnd.group(1))
-            lo = float(bnd.group(3))
+            best_obj = _parse_opt_float(bnd.group(2))
+            worker_raw = (bnd.group(5) or "").strip() or "bound"
+            worker = worker_raw.split()[0]
             self._max_walltime = max(self._max_walltime, wt)
-            self._latest_bound = lo
-            self._bound_history.append((wt, lo))
+            resolved_bnd, next_dir = _resolve_bound_and_direction(
+                bnd.group(2), best_obj, bnd.group(3), bnd.group(4), self._optimization_direction
+            )
+            self._optimization_direction = next_dir
+            if resolved_bnd is not None:
+                self._latest_bound = resolved_bnd
+                self._bound_history.append((wt, resolved_bnd))
+                self._bound_updates.append(
+                    BoundUpdateStep(
+                        wall_time=wt,
+                        best_bound=resolved_bnd,
+                        objective=best_obj,
+                        line_no=self._line_count,
+                        worker=worker,
+                        source="solve_log",
+                    )
+                )
             return
 
         dn = _DONE_RE.match(stripped)
@@ -843,6 +969,7 @@ class IncrementalSolverLogParser:
             self.feed_lines(resp.solve_log.splitlines())
         if resp.status:
             self._run_status = resp.status.strip().upper()
+            self._summary_complete = True
         if resp.objective_value is not None:
             self._run_obj = resp.objective_value
         if resp.best_objective_bound is not None:
@@ -856,10 +983,14 @@ class IncrementalSolverLogParser:
         if resp.wall_time is not None:
             self._run_walltime = resp.wall_time
             self._max_walltime = max(self._max_walltime, resp.wall_time)
+            self._summary_complete = True
         for lit in resp.sufficient_assumptions_for_infeasibility:
             if lit not in self._assumptions:
                 self._assumptions.append(lit)
         self._flush_current_run()
+
+    def has_complete_response_summary(self) -> bool:
+        return bool(self._summary_complete or (self._validation_errors and not self._in_summary))
 
     def is_terminal(self) -> bool:
         return bool(
@@ -902,7 +1033,10 @@ class IncrementalSolverLogParser:
             portfolio_subsolvers=tuple(self._subsolvers),
             root_lp_infeasible=root_lp_inf,
             incumbents=tuple(self._incumbents),
+            bound_updates=tuple(self._bound_updates),
             best_bound_history=tuple(self._bound_history),
+            optimization_direction=self._optimization_direction,
+            has_complete_response_summary=self._summary_complete,
             validation_errors=tuple(self._validation_errors),
             coefficient_ranges=tuple(self._coeff_ranges),
             lns_zero_acceptance_workers=tuple(self._lns_zero_workers),
@@ -925,6 +1059,78 @@ def parse_solve_log_text(text: str) -> ParsedSolverSession:
     parser = IncrementalSolverLogParser()
     parser.feed_lines(text.splitlines())
     return parser.snapshot()
+
+
+def describe_solver_progress(
+    session: ParsedSolverSession | None,
+) -> tuple[str, str]:
+    """Return plain-English `(status_headline, verification_summary)` for a solver session."""
+    if session is None:
+        return (
+            "Static blueprint — no live solver log attached",
+            "Not applicable (static inspection only)",
+        )
+    status = session.final_status
+    last_inc = session.incumbents[-1] if session.incumbents else None
+    wt = session.final_walltime if session.final_walltime is not None else session.max_observed_walltime
+    if status == "OPTIMAL":
+        obj_txt = f" (best={session.final_objective:g})" if session.final_objective is not None else ""
+        return (
+            f"Optimal schedule proved in {wt:.2f}s{obj_txt}",
+            "Verified optimal — proof closed (best equals proved bound)",
+        )
+    if status == "FEASIBLE":
+        obj = session.final_objective
+        bnd = session.final_best_bound
+        if obj is not None and bnd is not None and abs(obj - bnd) > 1e-9:
+            return (
+                f"Stopped early with a valid schedule (FEASIBLE: best={obj:g}, bound={bnd:g})",
+                "Feasible only — optimality gap remains (proof not closed)",
+            )
+        return (
+            f"Finished with a valid schedule (FEASIBLE in {wt:.2f}s)",
+            "Feasible status recorded (optimality proof not confirmed)",
+        )
+    if status == "INFEASIBLE":
+        return (
+            "No valid schedule satisfies all active constraints (INFEASIBLE)",
+            "Infeasible — zero valid schedule found",
+        )
+    if status == "MODEL_INVALID":
+        return (
+            "Model rejected before search (MODEL_INVALID)",
+            "Invalid model — aborted in CpModel validation",
+        )
+    if status == "UNKNOWN":
+        return (
+            "Stopped without finding a valid schedule (UNKNOWN)",
+            "Unverified — no feasible solution saved",
+        )
+    if last_inc is not None:
+        bnd_txt = f", bound={last_inc.best_bound:g}" if last_inc.best_bound is not None else ""
+        return (
+            f"Still searching at {wt:.2f}s — #{last_inc.step_index} best={last_inc.objective:g}{bnd_txt}",
+            "Unverified — solve still running",
+        )
+    if session.search_started:
+        bnd_txt = (
+            f" (bound={session.final_best_bound:g})"
+            if session.final_best_bound is not None
+            else ""
+        )
+        return (
+            f"Still searching at {wt:.2f}s{bnd_txt} — waiting for first incumbent",
+            "Unverified — solve still running",
+        )
+    if session.presolve_started:
+        return (
+            "Presolving model before search — partial solver stream active",
+            "Unverified — solve still running",
+        )
+    return (
+        "Ingesting solver output — waiting for search progress",
+        "Unverified — solve still running",
+    )
 
 
 _PBTXT_STR_RE = re.compile(r'^\s*([a-zA-Z0-9_]+)\s*:\s*"((?:\\.|[^"\\])*)"\s*$')

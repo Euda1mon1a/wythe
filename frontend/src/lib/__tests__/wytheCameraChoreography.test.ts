@@ -3,8 +3,12 @@ import { test } from 'node:test';
 import type { ViewportCommandEvent } from '@/api/atlas';
 import {
   applyIncomingViewportEvent,
+  collectTimelineOverviewNodeIds,
   createInitialAgentCameraState,
+  extractChronicleTraceMeta,
+  normalizeViewportTimeline,
   resumeAgentCameraFollow,
+  selectChronicleEventFromState,
 } from '../wytheCameraChoreography';
 import { evaluateIncomingViewportCommand } from '../wytheInvestigationSession';
 
@@ -173,4 +177,88 @@ test('F7 (#107): stale expected_evidence_revision and mismatched scope are rejec
   assert.equal(validResumed.liveFollowing, true);
   assert.equal(validResumed.pendingEventWhilePaused, null);
   assert.equal(validResumed.activeEvent?.command.command_id, 'resume-probe');
+});
+
+test('#158: Solver Kit chronicle meta sanitizes Jaeger links, finds history timelines, and collects overview nodes', () => {
+  const histEv = buildQueuedProbeEvent({
+    seq: 2,
+    command: {
+      ...buildQueuedProbeEvent().command,
+      chronicle_timeline: {
+        timeline_id: 'dispatch-tl-1',
+        target_slug: 'audit',
+        title: 'dispatch-kit · Follow a solve',
+        live_following: true,
+        active_phase_index: 1,
+        kit_name: 'dispatch-kit',
+        action_label: 'Follow a solve',
+        input_mode: 'mixed_trace_log',
+        status_headline: 'Optimal schedule proved',
+        verification_summary: 'Verified optimal',
+        trace_id: '0123456789abcdef0123456789abcdef',
+        jaeger_trace_url: 'https://jaeger.local/trace/0123456789abcdef0123456789abcdef',
+        frames: [
+          {
+            phase_index: 0,
+            phase_key: 'load',
+            phase_label: 'Load',
+            tier: 'truth',
+            focus_node_ids: ['t:items'],
+            highlight_edge_ids: [],
+            status: 'ok',
+            caption: 'Loaded rows',
+            substeps: [],
+            evidence_status: 'observed_log',
+            observed_at_label: '12:00:01',
+          },
+          {
+            phase_index: 1,
+            phase_key: 'solve',
+            phase_label: 'Solve',
+            tier: 'manipulate',
+            focus_node_ids: ['s:solve', 't:items'],
+            highlight_edge_ids: [],
+            status: 'ok',
+            caption: 'Solved',
+            substeps: [],
+            evidence_status: 'observed_trace',
+            verification_status: 'verified',
+            last_improvement_sec: 0.43,
+          },
+        ],
+      },
+    },
+  });
+
+  const latestOther = buildQueuedProbeEvent({
+    seq: 3,
+    command: {
+      ...buildQueuedProbeEvent().command,
+      chronicle_timeline: {
+        timeline_id: 'other-tl-2',
+        target_slug: 'audit',
+        title: 'other',
+        live_following: true,
+        active_phase_index: 0,
+        jaeger_trace_url: 'javascript:alert(1)',
+        frames: [],
+      },
+    },
+  });
+
+  const found = selectChronicleEventFromState(
+    { target_slug: 'audit', subscriber_count: 1, latest: latestOther, history: [histEv, latestOther] },
+    'dispatch-tl-1',
+  );
+  assert.equal(found?.seq, 2);
+
+  const meta = extractChronicleTraceMeta(found?.command);
+  assert.equal(meta?.kitName, 'dispatch-kit');
+  assert.equal(meta?.jaegerTraceUrl, 'https://jaeger.local/trace/0123456789abcdef0123456789abcdef');
+  assert.equal(extractChronicleTraceMeta(latestOther.command)?.jaegerTraceUrl, null);
+
+  const items = normalizeViewportTimeline(found?.command);
+  assert.equal(items[0]?.evidenceStatus, 'observed_log');
+  assert.equal(items[1]?.lastImprovementSec, 0.43);
+  assert.deepEqual(collectTimelineOverviewNodeIds(items), ['t:items', 's:solve']);
 });

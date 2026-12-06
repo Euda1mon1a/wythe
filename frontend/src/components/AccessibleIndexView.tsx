@@ -24,6 +24,7 @@ import { formatCalendarDay } from '@/lib/clock';
 import {
   normalizeViewportTimeline,
   type AgentCameraFollowState,
+  type ChronicleTraceMeta,
 } from '@/lib/wytheCameraChoreography';
 import {
   ALL_NODE_SUBKINDS,
@@ -48,6 +49,7 @@ interface AccessibleIndexViewProps {
   agentCameraState?: AgentCameraFollowState;
   activeAgentCaption?: string;
   activeAgentFocusIds?: string[];
+  chronicleMeta?: ChronicleTraceMeta | null;
   activeSlug?: string;
   sessionId?: string | null;
   clientId?: string | null;
@@ -66,6 +68,7 @@ interface AccessibleIndexViewProps {
   onStepAgentTimeline?: (step: -1 | 1 | { index: number }) => void;
   onToggleAgentPlay?: () => void;
   onExitAgentTimeline?: () => void;
+  onOverviewAgentTimeline?: () => void;
   onHumanNavigateYield?: () => void;
   onSelectNode: (nodeId: string) => void;
 }
@@ -85,6 +88,7 @@ export function AccessibleIndexView({
   agentCameraState,
   activeAgentCaption = '',
   activeAgentFocusIds = [],
+  chronicleMeta = null,
   activeSlug = '',
   sessionId = null,
   clientId = null,
@@ -103,6 +107,7 @@ export function AccessibleIndexView({
   onStepAgentTimeline,
   onToggleAgentPlay,
   onExitAgentTimeline,
+  onOverviewAgentTimeline,
   onHumanNavigateYield,
   onSelectNode,
 }: AccessibleIndexViewProps) {
@@ -324,6 +329,41 @@ export function AccessibleIndexView({
         )}
         {timelineItems.length > 0 && currentTimelineItem && (
           <div className="space-y-2 border-t border-slate-800 pt-2 font-mono text-xs">
+            {(chronicleMeta?.kitName ||
+              chronicleMeta?.statusHeadline ||
+              chronicleMeta?.verificationSummary) && (
+              <div className="flex flex-wrap items-center gap-2 border border-slate-800 bg-slate-900/80 px-2.5 py-1.5 text-[11px]">
+                {chronicleMeta.kitName && (
+                  <span className="font-semibold text-teal-200">
+                    {chronicleMeta.kitName}
+                    {chronicleMeta.actionLabel ? ` · ${chronicleMeta.actionLabel}` : ''}
+                  </span>
+                )}
+                {chronicleMeta.inputMode && (
+                  <span className="border border-sky-500/40 bg-sky-950/60 px-1.5 py-0.5 text-[10px] text-sky-200">
+                    {chronicleMeta.inputMode.replace(/_/g, ' ').toUpperCase()}
+                  </span>
+                )}
+                {chronicleMeta.statusHeadline && (
+                  <span className="text-slate-100">{chronicleMeta.statusHeadline}</span>
+                )}
+                {chronicleMeta.verificationSummary && (
+                  <span className="border border-emerald-500/40 bg-emerald-950/50 px-1.5 py-0.5 text-[10px] text-emerald-200">
+                    {chronicleMeta.verificationSummary}
+                  </span>
+                )}
+                {chronicleMeta.jaegerTraceUrl && (
+                  <a
+                    href={chronicleMeta.jaegerTraceUrl}
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    className="border border-amber-400/50 bg-amber-950/50 px-1.5 py-0.5 text-[10px] text-amber-200 underline hover:border-amber-300"
+                  >
+                    Open trace in Jaeger
+                  </a>
+                )}
+              </div>
+            )}
             <div className="flex flex-wrap items-center justify-between gap-2">
               <span className="text-slate-200">
                 {currentTimelineItem.kind === 'chronicle' ? 'Chronicle Phase' : 'Tour Step'}{' '}
@@ -335,8 +375,20 @@ export function AccessibleIndexView({
                 {currentTimelineItem.kind === 'chronicle'
                   ? ` [${currentTimelineItem.status}]`
                   : ''}
+                {currentTimelineItem.observedAtLabel ? ` @ ${currentTimelineItem.observedAtLabel}` : ''}
+                {currentTimelineItem.evidenceStatus ? ` · ${currentTimelineItem.evidenceStatus}` : ''}
               </span>
               <div className="flex flex-wrap items-center gap-1.5">
+                {onOverviewAgentTimeline && (
+                  <button
+                    type="button"
+                    onClick={onOverviewAgentTimeline}
+                    aria-label="Frame entire pipeline overview"
+                    className="min-h-6 border border-amber-400/50 bg-amber-950/50 px-2 py-0.5 text-amber-200 hover:border-amber-300 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-teal-400"
+                  >
+                    Overview
+                  </button>
+                )}
                 {onStepAgentTimeline && (
                   <button
                     type="button"

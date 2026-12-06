@@ -1399,6 +1399,14 @@ export interface components {
             caption: string;
             /** Substeps */
             substeps?: string[];
+            /** Evidence Status */
+            evidence_status?: ("observed_log" | "observed_trace" | "source_inferred" | "pending") | null;
+            /** Verification Status */
+            verification_status?: ("verified" | "pending" | "unverified" | "not_applicable") | null;
+            /** Observed At Label */
+            observed_at_label?: string | null;
+            /** Last Improvement Sec */
+            last_improvement_sec?: number | null;
         };
         /** ChronicleTimeline */
         ChronicleTimeline: {
@@ -1425,6 +1433,20 @@ export interface components {
             active_phase_index: number;
             /** Frames */
             frames?: components["schemas"]["ChronicleFrame"][];
+            /** Kit Name */
+            kit_name?: string | null;
+            /** Action Label */
+            action_label?: string | null;
+            /** Input Mode */
+            input_mode?: ("live_stream" | "log_replay" | "static_blueprint" | "mixed_trace_log") | null;
+            /** Status Headline */
+            status_headline?: string | null;
+            /** Verification Summary */
+            verification_summary?: string | null;
+            /** Trace Id */
+            trace_id?: string | null;
+            /** Jaeger Trace Url */
+            jaeger_trace_url?: string | null;
         };
         /** ConeCompleteness */
         ConeCompleteness: {
@@ -4561,6 +4583,10 @@ export interface components {
              * @enum {integer}
              */
             zoom_stratum: 1 | 2 | 3;
+            /** Chronicle Timeline Id */
+            chronicle_timeline_id?: string | null;
+            /** Chronicle Phase Index */
+            chronicle_phase_index?: number | null;
             /**
              * Visible Node Count
              * @default 0
@@ -4745,6 +4771,10 @@ export interface components {
              * @enum {integer}
              */
             zoom_stratum: 1 | 2 | 3;
+            /** Chronicle Timeline Id */
+            chronicle_timeline_id?: string | null;
+            /** Chronicle Phase Index */
+            chronicle_phase_index?: number | null;
             /** Active Trace Route */
             active_trace_route?: string | null;
             /** Camera Position */

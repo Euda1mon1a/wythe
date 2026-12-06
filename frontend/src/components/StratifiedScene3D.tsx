@@ -18,6 +18,7 @@ import { copyTextToClipboard } from '@/lib/clipboard';
 import {
   computeCameraTransition,
   solveSemanticCameraFraming,
+  type ChronicleTraceMeta,
   type HumanInputInterruptKind,
   type NormalizedTimelineItem,
   type SemanticFramingBeamEndpoint,
@@ -100,6 +101,7 @@ interface StratifiedScene3DProps {
   agentTimelineStepIndex?: number;
   agentTimelinePlaying?: boolean;
   agentPermalinkHash?: string;
+  chronicleMeta?: ChronicleTraceMeta | null;
   hasPendingAgentCommand?: boolean;
   onHumanInputYield?: (reason: HumanInputInterruptKind) => void;
   onToggleAgentFollow?: () => void;
@@ -107,6 +109,7 @@ interface StratifiedScene3DProps {
   onStepAgentTimeline?: (step: -1 | 1 | { index: number }) => void;
   onToggleAgentPlay?: () => void;
   onExitAgentTimeline?: () => void;
+  onOverviewAgentTimeline?: () => void;
   onChangeZWytheSlice?: (slice: ZWytheSliceChoice) => void;
   onlyFlagged: boolean;
   isolateCone?: boolean;
@@ -289,6 +292,7 @@ export function StratifiedScene3D({
   agentTimelineStepIndex = 0,
   agentTimelinePlaying = false,
   agentPermalinkHash = '',
+  chronicleMeta = null,
   hasPendingAgentCommand = false,
   onHumanInputYield,
   onToggleAgentFollow,
@@ -296,6 +300,7 @@ export function StratifiedScene3D({
   onStepAgentTimeline,
   onToggleAgentPlay,
   onExitAgentTimeline,
+  onOverviewAgentTimeline,
   onChangeZWytheSlice,
   onlyFlagged,
   isolateCone = false,
@@ -1414,11 +1419,47 @@ export function StratifiedScene3D({
       }
     }
 
-    // Active Request Trace Waypoints + Golden Trajectory Beam
+    // Active Request Trace Waypoints + Golden Trajectory Beam (Chain Trace OR Solver Kit Chronicle)
     const wps: THREE.Vector3[] = [];
     for (const id of traceHopIds.every((id) => visibleNodeIds.has(id)) ? traceHopIds : []) {
       const p = positions.get(id);
       if (p) wps.push(new THREE.Vector3(...p));
+    }
+    if (wps.length < 2 && agentTimelineItems.length >= 2 && agentTimelineItems[0]?.kind === 'chronicle') {
+      const stageAnchors: THREE.Vector3[] = [];
+      let prevId = '';
+      for (const stageItem of agentTimelineItems) {
+        const isReached =
+          stageItem.status !== 'pending' || stageItem.index <= agentTimelineStepIndex;
+        if (!isReached && stageAnchors.length >= 2) continue;
+        const anchorId = stageItem.focusNodeIds.find(
+          (nid) => visibleNodeIds.has(nid) && positions.has(nid),
+        );
+        if (!anchorId || anchorId === prevId) continue;
+        const pos = positions.get(anchorId);
+        if (pos) {
+          stageAnchors.push(new THREE.Vector3(...pos));
+          prevId = anchorId;
+        }
+      }
+      if (stageAnchors.length >= 2) {
+        wps.push(...stageAnchors);
+      } else {
+        const allAnchors: THREE.Vector3[] = [];
+        let lastAny = '';
+        for (const stageItem of agentTimelineItems) {
+          const aid = stageItem.focusNodeIds.find(
+            (nid) => visibleNodeIds.has(nid) && positions.has(nid),
+          );
+          if (!aid || aid === lastAny) continue;
+          const pos = positions.get(aid);
+          if (pos) {
+            allAnchors.push(new THREE.Vector3(...pos));
+            lastAny = aid;
+          }
+        }
+        if (allAnchors.length >= 2) wps.push(...allAnchors);
+      }
     }
     traceWaypointsRef.current = wps;
     if (wps.length >= 2) {
@@ -1460,6 +1501,8 @@ export function StratifiedScene3D({
     zWytheSlice,
     agentFocusNodeIds,
     agentHighlightEdgeIds,
+    agentTimelineItems,
+    agentTimelineStepIndex,
     containerEntrypointIds,
     syncCameraTelemetry,
   ]);
@@ -1928,12 +1971,52 @@ export function StratifiedScene3D({
               const isLiveFollowing = agentLiveFollowing && agentFollowMode === 'following';
               return (
                 <div className="mt-2 space-y-1.5 border-t border-slate-800 pt-2 text-[11px]">
+                  {(chronicleMeta?.kitName ||
+                    chronicleMeta?.statusHeadline ||
+                    chronicleMeta?.verificationSummary) && (
+                    <div className="space-y-1 border border-slate-800 bg-slate-900/75 px-2 py-1.5 text-[10px]">
+                      <div className="flex flex-wrap items-center justify-between gap-1">
+                        {chronicleMeta.kitName && (
+                          <span className="font-semibold text-teal-200">
+                            {chronicleMeta.kitName}
+                            {chronicleMeta.actionLabel ? ` · ${chronicleMeta.actionLabel}` : ''}
+                          </span>
+                        )}
+                        {chronicleMeta.inputMode && (
+                          <span className="border border-sky-500/40 bg-sky-950/60 px-1.5 py-0.5 text-[9px] text-sky-200">
+                            {chronicleMeta.inputMode.replace(/_/g, ' ').toUpperCase()}
+                          </span>
+                        )}
+                      </div>
+                      {chronicleMeta.statusHeadline && (
+                        <div className="text-slate-100">{chronicleMeta.statusHeadline}</div>
+                      )}
+                      <div className="flex flex-wrap items-center gap-1.5">
+                        {chronicleMeta.verificationSummary && (
+                          <span className="border border-emerald-500/40 bg-emerald-950/50 px-1.5 py-0.5 text-[9px] text-emerald-200">
+                            {chronicleMeta.verificationSummary}
+                          </span>
+                        )}
+                        {chronicleMeta.jaegerTraceUrl && (
+                          <a
+                            href={chronicleMeta.jaegerTraceUrl}
+                            target="_blank"
+                            rel="noopener noreferrer"
+                            className="border border-amber-400/50 bg-amber-950/50 px-1.5 py-0.5 text-[9px] text-amber-200 underline hover:border-amber-300"
+                          >
+                            Open trace in Jaeger
+                          </a>
+                        )}
+                      </div>
+                    </div>
+                  )}
                   <div className="flex flex-wrap items-center justify-between gap-1">
                     <span className="truncate font-semibold text-teal-300">
                       {curStep.kind === 'chronicle' ? 'Chronicle' : 'Tour'}{' '}
                       {curStep.index + 1}/{agentTimelineItems.length}: {curStep.title}
                       {curStep.tier ? ` (${curStep.tier})` : ''}
                       {curStep.kind === 'chronicle' ? ` [${curStep.status}]` : ''}
+                      {curStep.observedAtLabel ? ` @ ${curStep.observedAtLabel}` : ''}
                     </span>
                     {curStep.kind === 'chronicle' && onToggleAgentFollow && (
                       <button
@@ -1950,6 +2033,44 @@ export function StratifiedScene3D({
                       </button>
                     )}
                   </div>
+                  {curStep.kind === 'chronicle' && (
+                    <div className="flex flex-wrap items-center gap-1">
+                      {agentTimelineItems.map((stItem) => {
+                        const isCur = stItem.index === curStep.index;
+                        return (
+                          <button
+                            key={`${stItem.index}-${stItem.phaseKey ?? stItem.title}`}
+                            type="button"
+                            aria-current={isCur ? 'step' : undefined}
+                            onClick={() => onStepAgentTimeline?.({ index: stItem.index })}
+                            className={`border px-1.5 py-0.5 text-[9px] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-teal-400 ${
+                              isCur
+                                ? 'border-amber-300 bg-amber-500/25 text-amber-100 font-semibold'
+                                : stItem.status === 'failed'
+                                  ? 'border-rose-500/50 bg-rose-950/60 text-rose-200'
+                                  : stItem.status === 'warning'
+                                    ? 'border-amber-500/40 bg-amber-950/40 text-amber-200'
+                                    : stItem.status === 'pending'
+                                      ? 'border-slate-700 bg-slate-900 text-slate-400'
+                                      : 'border-teal-500/40 bg-teal-950/40 text-teal-200'
+                            }`}
+                          >
+                            {stItem.phaseKey ?? `#${stItem.index + 1}`}
+                          </button>
+                        );
+                      })}
+                      {onOverviewAgentTimeline && (
+                        <button
+                          type="button"
+                          onClick={onOverviewAgentTimeline}
+                          aria-label="Frame entire pipeline overview"
+                          className="border border-amber-400/50 bg-amber-950/50 px-1.5 py-0.5 text-[9px] text-amber-200 hover:border-amber-300 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-teal-400"
+                        >
+                          Overview
+                        </button>
+                      )}
+                    </div>
+                  )}
                   <div className="flex flex-wrap items-center gap-1">
                     {onStepAgentTimeline && (
                       <button

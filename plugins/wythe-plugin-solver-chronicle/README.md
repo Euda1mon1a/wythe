@@ -21,6 +21,10 @@ Optional companion plugin (`importlib.metadata.entry_points(group="wythe.plugins
    - `assumption_core_or_missing_assumptions` (`[4.Search]` halt): `sufficient_assumptions_for_infeasibility` core attribution or un-assumed hard constraint highlight + opt-in soft-slack pass guidance.
    - `search_pathology` (`[3.Presolve]` / `[4.Search]` warning): Extreme coefficient ranges (`[1e+00, 1e+12]`), `>5x` presolve expansion blowups, and prolonged zero-incumbent / zero-LNS-acceptance stalls.
 
+4. **Solver Kit Stage Maps & Passive OTLP Trace Correlation (`kit_stages.py`, `otel_correlator.py`)**:
+   - Declare a pipeline in `--kit <stage-map.json>` (`Follow a solve`) and bind stages onto real scanned `TruthAtlasReport` nodes and edges.
+   - Pass `--otel-trace` (OTLP/Jaeger JSON or JSONL) with `--trace-id` / `--run-id` isolation, automatic SQL literal and secret redaction, and validated `--jaeger-url` / `WYTHE_JAEGER_URL` deep links.
+
 ## Epistemic & Security Boundary
 
 Strictly passive/read-only: `wythe-plugin-solver-chronicle` never imports or executes target repository code or solvers, enforces non-symlink regular-file and `is_relative_to` containment on companion inputs, and keeps `Z=0` `wythe gate` `content_digest` values invariant.

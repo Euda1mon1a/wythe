@@ -80,13 +80,16 @@ import { formatObservedInstant } from '@/lib/clock';
 import {
   applyIncomingViewportEvent,
   buildViewportPermalinkHash,
+  collectTimelineOverviewNodeIds,
   computeSmartDenseSalience,
   createInitialAgentCameraState,
+  extractChronicleTraceMeta,
   isPureDrawerRefreshCommand,
   normalizeViewportTimeline,
   parseViewportPermalinkHash,
   resumeAgentCameraFollow,
   sanitizeViewportPlainText,
+  selectChronicleEventFromState,
   stepTimelineFrame,
   yieldAgentCameraOnHumanInput,
   type AgentCameraFollowState,
@@ -397,6 +400,7 @@ export default function WytheWorkspacePage() {
   } | null>(null);
   const [coldPermalinkActive, setColdPermalinkActive] = useState<boolean>(false);
   const coldPermalinkAppliedRef = useRef<boolean>(false);
+  const pinnedChronicleIdRef = useRef<string | null>(null);
 
   const setScopedSessionId = useCallback(
     (slug: string, sid: string | null) => {
@@ -440,6 +444,7 @@ export default function WytheWorkspacePage() {
       latestFocusRevisionRef.current = 0;
       latestEvidenceRevRef.current = null;
       coldPermalinkAppliedRef.current = false;
+      pinnedChronicleIdRef.current = null;
       setColdPermalinkActive(false);
       setRevisionComparison(null);
       setInvestigationSession(null);
@@ -1167,6 +1172,7 @@ export default function WytheWorkspacePage() {
       const parsed = parseViewportPermalinkHash(window.location.hash, currentSlug || 'wythe');
       if (!parsed) return;
       coldPermalinkAppliedRef.current = true;
+      pinnedChronicleIdRef.current = parsed.chronicle_timeline?.timeline_id ?? null;
       setColdPermalinkActive(true);
       const hasMatchedTarget = Boolean(
         parsed.target_slug && currentTargets.some((t) => t.slug === parsed.target_slug),
@@ -1221,12 +1227,16 @@ export default function WytheWorkspacePage() {
     if (!latest || !activeSlug) return;
     if (coldPermalinkAppliedRef.current) {
       const coldTl = agentCamState.activeEvent?.command.chronicle_timeline;
-      const latestTl = latest.command.chronicle_timeline;
       const coldFrames = coldTl?.frames ?? [];
+      const matchedEv = coldTl?.timeline_id
+        ? selectChronicleEventFromState(initialViewportState, coldTl.timeline_id)
+        : latest;
+      const latestTl = matchedEv?.command.chronicle_timeline;
       const latestFrames = latestTl?.frames ?? [];
       if (
         coldTl &&
         coldFrames.length === 0 &&
+        matchedEv &&
         latestTl &&
         latestTl.timeline_id === coldTl.timeline_id &&
         latestFrames.length > 0
@@ -1236,12 +1246,12 @@ export default function WytheWorkspacePage() {
           Math.min(latestFrames.length - 1, coldTl.active_phase_index ?? 0),
         );
         const mergedCmd: ViewportCommand = {
-          ...latest.command,
+          ...matchedEv.command,
           chronicle_timeline: { ...latestTl, active_phase_index: mergedPhase },
         };
         const nextCamState: AgentCameraFollowState = {
           ...agentCamStateRef.current,
-          activeEvent: { ...latest, command: mergedCmd },
+          activeEvent: { ...matchedEv, command: mergedCmd },
           timelineMode: 'chronicle',
           stepIndex: mergedPhase,
           haltedReason: sanitizeViewportPlainText(latestTl.halted_reason, 240) || null,
@@ -1409,6 +1419,15 @@ export default function WytheWorkspacePage() {
       try {
         const parsed = JSON.parse(String(ev.data)) as ViewportCommandEvent;
         if (!parsed || !parsed.command) return;
+        const incomingTlId = parsed.command.chronicle_timeline?.timeline_id ?? null;
+        if (
+          pinnedChronicleIdRef.current &&
+          incomingTlId &&
+          incomingTlId !== pinnedChronicleIdRef.current &&
+          parsed.command.session_id !== activeSessionId
+        ) {
+          return;
+        }
         if (parsed.seq > 0) {
           lastSeenSeqRef.current = Math.max(lastSeenSeqRef.current, parsed.seq);
         }
@@ -1515,6 +1534,10 @@ export default function WytheWorkspacePage() {
 
   const activeTimelineItems = useMemo(
     () => normalizeViewportTimeline(agentCamState.activeEvent?.command),
+    [agentCamState.activeEvent?.command],
+  );
+  const chronicleMeta = useMemo(
+    () => extractChronicleTraceMeta(agentCamState.activeEvent?.command),
     [agentCamState.activeEvent?.command],
   );
   const currentAgentBeat = useMemo(() => {
@@ -1926,6 +1949,7 @@ export default function WytheWorkspacePage() {
   }, []);
 
   const handleExitAgentTimeline = useCallback(() => {
+    pinnedChronicleIdRef.current = null;
     setAgentCamState((prev) => ({
       ...prev,
       activeEvent: null,
@@ -1940,6 +1964,18 @@ export default function WytheWorkspacePage() {
     setRequestedZoomStratum(1);
     setZWytheSlice('all');
   }, []);
+
+  const handleOverviewAgentTimeline = useCallback(() => {
+    const overviewIds = collectTimelineOverviewNodeIds(activeTimelineItems);
+    if (overviewIds.length === 0) return;
+    setAgentCameraRequest((prev) => ({
+      seq: (prev?.seq ?? 0) + 1,
+      preset: 'wythe_cross_section',
+      focusNodeIds: overviewIds,
+      highlightEdgeIds: activeTimelineItems.flatMap((it) => it.highlightEdgeIds).slice(0, 80),
+      caption: chronicleMeta?.statusHeadline || 'Solver Kit Pipeline Overview',
+    }));
+  }, [activeTimelineItems, chronicleMeta?.statusHeadline]);
 
   useEffect(() => {
     if (!agentCamState.isPlaying || activeTimelineItems.length <= 1 || prefersReducedMotion) {
@@ -2247,6 +2283,8 @@ export default function WytheWorkspacePage() {
         hub_focus_id: hubFocusId,
         z_wythe_slice: zWytheSlice,
         zoom_stratum: requestedZoomStratum,
+        chronicle_timeline_id: agentCamState.chronicleTimelineId,
+        chronicle_phase_index: agentCamState.chronicleTimelineId ? agentCamState.stepIndex : null,
         active_trace_route: activeTraceChain
           ? `${activeTraceChain.http_method} ${activeTraceChain.http_path}`
           : null,
@@ -2559,6 +2597,8 @@ export default function WytheWorkspacePage() {
           hub_focus_id: hubFocusId,
           z_wythe_slice: zWytheSlice,
           zoom_stratum: requestedZoomStratum,
+          chronicle_timeline_id: agentCamState.chronicleTimelineId,
+          chronicle_phase_index: agentCamState.chronicleTimelineId ? agentCamState.stepIndex : null,
           active_trace_route: activeTraceChain
             ? `${activeTraceChain.http_method} ${activeTraceChain.http_path}`
             : null,
@@ -4299,6 +4339,7 @@ export default function WytheWorkspacePage() {
                       agentTimelineStepIndex={agentCamState.stepIndex}
                       agentTimelinePlaying={agentCamState.isPlaying}
                       agentPermalinkHash={activePermalinkHash}
+                      chronicleMeta={chronicleMeta}
                       hasPendingAgentCommand={Boolean(agentCamState.pendingEventWhilePaused)}
                       onHumanInputYield={handleHumanYield}
                       onToggleAgentFollow={handleToggleAgentFollow}
@@ -4306,6 +4347,7 @@ export default function WytheWorkspacePage() {
                       onStepAgentTimeline={handleStepAgentTimeline}
                       onToggleAgentPlay={handleToggleAgentPlay}
                       onExitAgentTimeline={handleExitAgentTimeline}
+                      onOverviewAgentTimeline={handleOverviewAgentTimeline}
                       onChangeZWytheSlice={setZWytheSlice}
                       onlyFlagged={onlyFlagged}
                       isolateCone={isolateCone}
@@ -4428,6 +4470,7 @@ export default function WytheWorkspacePage() {
                     agentCameraState={agentCamState}
                     activeAgentCaption={currentAgentBeat?.caption ?? ''}
                     activeAgentFocusIds={currentAgentBeat?.focusNodeIds ?? []}
+                    chronicleMeta={chronicleMeta}
                     activeSlug={activeSlug}
                     sessionId={activeSessionId}
                     clientId={tabClientId}
@@ -4446,6 +4489,7 @@ export default function WytheWorkspacePage() {
                     onStepAgentTimeline={handleStepAgentTimeline}
                     onToggleAgentPlay={handleToggleAgentPlay}
                     onExitAgentTimeline={handleExitAgentTimeline}
+                    onOverviewAgentTimeline={handleOverviewAgentTimeline}
                     onHumanNavigateYield={() => handleHumanYield('keydown_nav')}
                     onSelectNode={setSelectedNodeId}
                   />

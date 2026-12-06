@@ -8,8 +8,13 @@ from pathlib import Path
 from typing import Any, ClassVar, Final
 
 from app.schemas.atlas import TruthAtlasReport
+from app.services.investigation_service import get_or_run_cached_scan
 from app.services.mcp_service import _resolve_target_for_mcp
-from app.services.scanner_service import run_target_scan
+from wythe_plugin_solver_chronicle.kit_stages import (
+    SolverKitTracker,
+    load_solver_kit_spec,
+    resolve_stage_atlas_bindings,
+)
 from wythe_plugin_solver_chronicle.log_parser import (
     CpModelProtoSummary,
     CpSolverResponseSummary,
@@ -18,12 +23,17 @@ from wythe_plugin_solver_chronicle.log_parser import (
     parse_cp_solver_response_file,
     read_safe_companion_text,
 )
+from wythe_plugin_solver_chronicle.otel_correlator import (
+    CorrelatedTraceBundle,
+    load_correlated_trace_bundle,
+)
 from wythe_plugin_solver_chronicle.synthesizer import (
     build_chronicle_permalink,
     build_chronicle_viewport_command,
     publish_chronicle_to_viewport,
     serialize_chronicle_payload,
     synthesize_solver_chronicle,
+    synthesize_solver_kit_chronicle,
 )
 
 MCP_SOLVER_CHRONICLE_DEFINITION: Final[dict[str, Any]] = {
@@ -86,6 +96,26 @@ MCP_SOLVER_CHRONICLE_DEFINITION: Final[dict[str, Any]] = {
                 "type": "string",
                 "description": "Optional browser session ID for multi-tab viewport scoping.",
             },
+            "kit_path": {
+                "type": "string",
+                "description": "Optional repository-contained Solver Kit JSON stage blueprint path.",
+            },
+            "otel_trace_path": {
+                "type": "string",
+                "description": "Optional repository-contained OTLP/Jaeger trace JSON/JSONL file path.",
+            },
+            "trace_id": {
+                "type": "string",
+                "description": "Optional OTel trace ID filter when correlating spans.",
+            },
+            "run_id": {
+                "type": "string",
+                "description": "Optional `wythe.run_id` filter for multi-run trace isolation.",
+            },
+            "jaeger_url": {
+                "type": "string",
+                "description": "Optional validated Jaeger UI base URL for deep-linking.",
+            },
             "profile": {
                 "type": "string",
                 "default": "auto",
@@ -108,6 +138,11 @@ _STRING_ARG_KEYS: Final[tuple[str, ...]] = (
     "telemetry_jsonl_path",
     "timeline_id",
     "session_id",
+    "kit_path",
+    "otel_trace_path",
+    "trace_id",
+    "run_id",
+    "jaeger_url",
     "profile",
 )
 
@@ -142,7 +177,23 @@ def handle_mcp_solver_chronicle(session: Any, args: dict[str, Any]) -> str:
     profile = str(args.get("profile") or "auto")
     target = _resolve_target_for_mcp(session, args.get("target"), profile=profile)
     repo_root = Path(target.repo_path).resolve()
-    report = run_target_scan(session, target, strict_gate=True, persist_snapshot=False)
+    report = get_or_run_cached_scan(session, target, strict_gate=True)
+
+    kit_spec = None
+    kit_tracker = None
+    if args.get("kit_path"):
+        kit_spec = load_solver_kit_spec(args["kit_path"], repo_root=repo_root)
+        kit_tracker = SolverKitTracker(kit_spec, resolve_stage_atlas_bindings(report, kit_spec))
+
+    trace_bundle: CorrelatedTraceBundle | None = None
+    if args.get("otel_trace_path"):
+        trace_bundle = load_correlated_trace_bundle(
+            args["otel_trace_path"],
+            repo_root=repo_root,
+            trace_id=args.get("trace_id"),
+            run_id=args.get("run_id"),
+            jaeger_base_url=args.get("jaeger_url"),
+        )
 
     proto: CpModelProtoSummary | None = None
     if args.get("cp_model_proto_path"):
@@ -157,29 +208,52 @@ def handle_mcp_solver_chronicle(session: Any, args: dict[str, Any]) -> str:
     inc_parser = IncrementalSolverLogParser()
     if resp is not None:
         inc_parser.apply_response_summary(resp)
+        if kit_tracker is not None and resp.solve_log:
+            for rline in resp.solve_log.splitlines():
+                kit_tracker.ingest_line(rline)
     if args.get("telemetry_jsonl_path"):
         t_text = read_safe_companion_text(args["telemetry_jsonl_path"], repo_root=repo_root)
         for tline in t_text.splitlines():
             inc_parser.feed_telemetry_jsonl_line(tline)
     if args.get("solve_log_path"):
         l_text = read_safe_companion_text(args["solve_log_path"], repo_root=repo_root)
-        inc_parser.feed_lines(l_text.splitlines())
+        for sline in l_text.splitlines():
+            inc_parser.feed_line(sline)
+            if kit_tracker is not None:
+                kit_tracker.ingest_line(sline)
     if args.get("solve_log_text"):
-        inc_parser.feed_lines(str(args["solve_log_text"]).splitlines())
+        for sline in str(args["solve_log_text"]).splitlines():
+            inc_parser.feed_line(sline)
+            if kit_tracker is not None:
+                kit_tracker.ingest_line(sline)
 
     has_runtime = any(
         bool(args.get(k))
         for k in ("solve_log_path", "solve_log_text", "cp_solver_response_path", "telemetry_jsonl_path")
     )
-    synthesis = synthesize_solver_chronicle(
-        repo_root,
-        report,
-        session=inc_parser.snapshot() if has_runtime else None,
-        proto=proto,
-        response=resp,
-        timeline_id=args.get("timeline_id"),
-        phase_index=raw_phase,
-    )
+    if kit_spec is not None and kit_tracker is not None:
+        synthesis = synthesize_solver_kit_chronicle(
+            repo_root,
+            report,
+            kit_spec=kit_spec,
+            tracker=kit_tracker,
+            session=inc_parser.snapshot() if has_runtime else None,
+            proto=proto,
+            response=resp,
+            trace_bundle=trace_bundle,
+            timeline_id=args.get("timeline_id"),
+            phase_index=raw_phase,
+        )
+    else:
+        synthesis = synthesize_solver_chronicle(
+            repo_root,
+            report,
+            session=inc_parser.snapshot() if has_runtime else None,
+            proto=proto,
+            response=resp,
+            timeline_id=args.get("timeline_id"),
+            phase_index=raw_phase,
+        )
 
     vp_seq: int | None = None
     if publish_vp:
