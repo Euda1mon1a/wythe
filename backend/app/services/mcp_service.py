@@ -372,6 +372,16 @@ MCP_TOOLS: list[dict[str, Any]] = [
                     "enum": ["all", "z0_blueprint", "z1_built", "z2_runtime", "z_base", "z_head"],
                 },
                 "zoom_stratum": {"type": "integer", "enum": [1, 2, 3], "default": 1},
+                "solver_interior": {
+                    "type": "boolean",
+                    "description": "Enter or exit the Z=2 solver-interior trajectory & energy landscape view.",
+                },
+                "solver_step": {
+                    "type": "integer",
+                    "minimum": 0,
+                    "maximum": 512,
+                    "description": "Keyframe index inside the Z=2 solver-interior scrubber.",
+                },
                 "framing_preset": {
                     "type": "string",
                     "enum": ["iso_overview", "tier_elevation", "wythe_cross_section", "corridor_trace"],
@@ -483,6 +493,8 @@ MCP_TOOLS: list[dict[str, Any]] = [
                     "enum": ["all", "z0_blueprint", "z1_built", "z2_runtime", "z_base", "z_head"],
                 },
                 "zoom_stratum": {"type": "integer", "enum": [1, 2, 3], "default": 1},
+                "solver_interior": {"type": "boolean"},
+                "solver_step": {"type": "integer", "minimum": 0, "maximum": 512},
                 "framing_preset": {
                     "type": "string",
                     "enum": ["iso_overview", "tier_elevation", "wythe_cross_section", "corridor_trace"],
@@ -985,6 +997,8 @@ def _execute_camera_choreography_tool(
         "reset_filters",
         "z_wythe_slice",
         "zoom_stratum",
+        "solver_interior",
+        "solver_step",
         "framing_preset",
         "caption",
         "chronicle_frames",
@@ -1073,6 +1087,7 @@ def _execute_camera_choreography_tool(
         ("compact_visible", args.get("compact_visible")),
         ("flatten_2d", args.get("flatten_2d")),
         ("open_drawer", args.get("open_drawer")),
+        ("solver_interior", args.get("solver_interior")),
     ):
         opt_bool_fields[b_key] = (
             None
@@ -1115,6 +1130,8 @@ def _execute_camera_choreography_tool(
         reset_filters=reset_filters_val,
         z_wythe_slice=args.get("z_wythe_slice"),
         zoom_stratum=1 if args.get("zoom_stratum") is None else args.get("zoom_stratum"),
+        solver_interior=opt_bool_fields["solver_interior"],
+        solver_step=args.get("solver_step"),
         framing_preset=(
             "iso_overview" if args.get("framing_preset") is None else args.get("framing_preset")
         ),
@@ -1303,6 +1320,16 @@ def _execute_camera_choreography_tool(
             zoom_stratum=(
                 prelim_cmd.zoom_stratum if "zoom_stratum" in args else first_kf.zoom_stratum
             ),
+            solver_interior=(
+                prelim_cmd.solver_interior
+                if "solver_interior" in args and args["solver_interior"] is not None
+                else first_kf.solver_interior
+            ),
+            solver_step=(
+                prelim_cmd.solver_step
+                if "solver_step" in args and args["solver_step"] is not None
+                else first_kf.solver_step
+            ),
             framing_preset=(
                 prelim_cmd.framing_preset if "framing_preset" in args else first_kf.framing_preset
             ),
@@ -1325,6 +1352,8 @@ def _execute_camera_choreography_tool(
             layout_mode=prelim_cmd.layout_mode,
             z_wythe_slice=prelim_cmd.z_wythe_slice,
             zoom_stratum=prelim_cmd.zoom_stratum,
+            solver_interior=prelim_cmd.solver_interior,
+            solver_step=prelim_cmd.solver_step,
             framing_preset=prelim_cmd.framing_preset,
             caption=prelim_cmd.caption,
             tour_keyframes=[],
@@ -1353,6 +1382,8 @@ def _execute_camera_choreography_tool(
             layout_mode=final_cmd.layout_mode,
             z_wythe_slice=final_cmd.z_wythe_slice,
             zoom_stratum=final_cmd.zoom_stratum,
+            solver_interior=final_cmd.solver_interior,
+            solver_step=final_cmd.solver_step,
             framing_preset=final_cmd.framing_preset,
             caption=final_cmd.caption,
         )
@@ -1433,6 +1464,8 @@ def _execute_camera_choreography_tool(
         "open_drawer": final_cmd.open_drawer,
         "z_wythe_slice": final_cmd.z_wythe_slice,
         "zoom_stratum": final_cmd.zoom_stratum,
+        "solver_interior": final_cmd.solver_interior,
+        "solver_step": final_cmd.solver_step,
     }
 
     artifact = {

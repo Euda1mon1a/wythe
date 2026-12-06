@@ -50,6 +50,8 @@ interface AccessibleIndexViewProps {
   activeAgentCaption?: string;
   activeAgentFocusIds?: string[];
   chronicleMeta?: ChronicleTraceMeta | null;
+  solverInterior?: boolean;
+  solverStep?: number;
   activeSlug?: string;
   sessionId?: string | null;
   clientId?: string | null;
@@ -69,6 +71,8 @@ interface AccessibleIndexViewProps {
   onToggleAgentPlay?: () => void;
   onExitAgentTimeline?: () => void;
   onOverviewAgentTimeline?: () => void;
+  onToggleSolverInterior?: () => void;
+  onStepSolverStep?: (step: -1 | 1 | { index: number }) => void;
   onHumanNavigateYield?: () => void;
   onSelectNode: (nodeId: string) => void;
 }
@@ -89,6 +93,8 @@ export function AccessibleIndexView({
   activeAgentCaption = '',
   activeAgentFocusIds = [],
   chronicleMeta = null,
+  solverInterior = false,
+  solverStep = 0,
   activeSlug = '',
   sessionId = null,
   clientId = null,
@@ -108,6 +114,8 @@ export function AccessibleIndexView({
   onToggleAgentPlay,
   onExitAgentTimeline,
   onOverviewAgentTimeline,
+  onToggleSolverInterior,
+  onStepSolverStep,
   onHumanNavigateYield,
   onSelectNode,
 }: AccessibleIndexViewProps) {
@@ -389,6 +397,16 @@ export function AccessibleIndexView({
                     Overview
                   </button>
                 )}
+                {currentTimelineItem.solverTelemetry && onToggleSolverInterior && (
+                  <button
+                    type="button"
+                    aria-pressed={solverInterior}
+                    onClick={onToggleSolverInterior}
+                    className="min-h-6 border border-cyan-500/45 bg-cyan-950/60 px-2 py-0.5 text-cyan-200 hover:border-cyan-300 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-teal-400"
+                  >
+                    {solverInterior ? 'Exit Solver Interior (Z=2)' : 'Step Inside Solver (Z=2)'}
+                  </button>
+                )}
                 {onStepAgentTimeline && (
                   <button
                     type="button"
@@ -472,6 +490,67 @@ export function AccessibleIndexView({
                 ))}
               </ol>
             )}
+            {solverInterior && currentTimelineItem.solverTelemetry && (() => {
+              const tel = currentTimelineItem.solverTelemetry;
+              const kfs = tel.keyframes ?? [];
+              const curKf = kfs[Math.max(0, Math.min(kfs.length - 1, solverStep))] ?? null;
+              return (
+                <div className="mt-2 space-y-2 border border-emerald-500/35 bg-slate-950/90 p-2.5">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <span className="font-semibold text-emerald-300">
+                      Z=2 Solver Interior ({tel.telemetry_tier}, {tel.optimization_direction}) · {kfs.length} keyframes
+                    </span>
+                    {onStepSolverStep && (
+                      <div className="flex flex-wrap items-center gap-1">
+                        <button type="button" onClick={() => onStepSolverStep({ index: 0 })} className="border border-slate-700 bg-slate-900 px-1.5 py-0.5 text-slate-200">|&lt;</button>
+                        <button type="button" onClick={() => onStepSolverStep(-1)} className="border border-slate-700 bg-slate-900 px-2 py-0.5 text-slate-200">Prev</button>
+                        <button type="button" onClick={() => onStepSolverStep(1)} className="border border-slate-700 bg-slate-900 px-2 py-0.5 text-slate-200">Next</button>
+                        <button type="button" onClick={() => onStepSolverStep({ index: Math.max(0, kfs.length - 1) })} className="border border-slate-700 bg-slate-900 px-1.5 py-0.5 text-slate-200">&gt;|</button>
+                      </div>
+                    )}
+                  </div>
+                  {curKf && (
+                    <div className="text-[11px] text-slate-200">
+                      Clock: <strong>{curKf.recorded_clock_label}</strong> · Worker: {curKf.worker} · Best: {curKf.incumbent_objective ?? 'n/a'} · Bound: {curKf.best_bound ?? 'n/a'} · Gap: {curKf.gap_abs ?? 'n/a'} · {curKf.schedule_moved ? 'Incumbent moved' : 'Stationary best schedule'}
+                    </div>
+                  )}
+                  <div className="overflow-x-auto">
+                    <table className="w-full border-collapse text-left text-[11px]">
+                      <caption className="sr-only">Solver Interior Trajectory Keyframes</caption>
+                      <thead>
+                        <tr className="border-b border-slate-800 text-slate-400">
+                          <th className="py-1 pr-2">#</th>
+                          <th className="py-1 pr-2">Clock</th>
+                          <th className="py-1 pr-2">Event</th>
+                          <th className="py-1 pr-2">Worker</th>
+                          <th className="py-1 pr-2">Best</th>
+                          <th className="py-1 pr-2">Bound</th>
+                          <th className="py-1 pr-2">Moved</th>
+                        </tr>
+                      </thead>
+                      <tbody>
+                        {kfs.map((kf) => (
+                          <tr key={kf.step_index} className={kf.step_index === solverStep ? 'bg-emerald-950/40 text-emerald-100' : 'text-slate-300'}>
+                            <td className="py-0.5 pr-2">{kf.step_index + 1}</td>
+                            <td className="py-0.5 pr-2">{kf.recorded_clock_label}</td>
+                            <td className="py-0.5 pr-2">{kf.event_kind}</td>
+                            <td className="py-0.5 pr-2">{kf.worker}</td>
+                            <td className="py-0.5 pr-2">{kf.incumbent_objective ?? 'n/a'}</td>
+                            <td className="py-0.5 pr-2">{kf.best_bound ?? 'n/a'}</td>
+                            <td className="py-0.5 pr-2">{kf.schedule_moved ? 'Yes' : 'Stationary'}</td>
+                          </tr>
+                        ))}
+                      </tbody>
+                    </table>
+                  </div>
+                  {(tel.workers?.length ?? 0) > 0 && (
+                    <div className="text-[11px] text-slate-300">
+                      Portfolio Workers: {(tel.workers ?? []).map((w) => `${w.worker} (${w.role}, share=${Math.round((w.share_ratio ?? 0) * 100)}%)`).join(' · ')}
+                    </div>
+                  )}
+                </div>
+              );
+            })()}
           </div>
         )}
       </section>

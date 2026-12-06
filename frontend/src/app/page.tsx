@@ -341,6 +341,8 @@ export default function WytheWorkspacePage() {
 
   const [zWytheSlice, setZWytheSlice] = useState<ZWytheSliceChoice>('all');
   const [requestedZoomStratum, setRequestedZoomStratum] = useState<1 | 2 | 3>(1);
+  const [solverInterior, setSolverInterior] = useState<boolean>(false);
+  const [solverStep, setSolverStep] = useState<number>(0);
   // Deterministic SSR-identical initial state (prevents React #418 hydration mismatch on static export)
   const [tabClientId, setTabClientId] = useState<string>('');
   const [sessionScope, setSessionScope] = useState<{ slug: string; sessionId: string } | null>(null);
@@ -471,6 +473,8 @@ export default function WytheWorkspacePage() {
       setActiveTraceChain(null);
       setZWytheSlice('all');
       setRequestedZoomStratum(1);
+      setSolverInterior(false);
+      setSolverStep(0);
       setAgentCameraRequest(null);
       setWhatsThisSnapshotUrl(null);
       setWhatsThisExplanation(null);
@@ -690,6 +694,8 @@ export default function WytheWorkspacePage() {
     hubFocusId,
     zWytheSlice,
     requestedZoomStratum,
+    solverInterior,
+    solverStep,
     framingPreset: 'iso_overview' as FramingPreset,
     focusNodeIds: [] as string[],
     highlightEdgeIds: [] as string[],
@@ -725,6 +731,8 @@ export default function WytheWorkspacePage() {
       isTimelineStep?: boolean;
       zWytheSlice?: ZWytheSliceChoice | null;
       zoomStratum?: 1 | 2 | 3;
+      solverInterior?: boolean | null;
+      solverStep?: number | null;
       framingPreset: FramingPreset;
       caption: string;
       targetSlug?: string;
@@ -747,6 +755,8 @@ export default function WytheWorkspacePage() {
         setCollapsedGroups(new Set());
         setHubFocusId(null);
         if (!beat.zWytheSlice) setZWytheSlice('all');
+        if (beat.solverInterior == null) setSolverInterior(false);
+        if (beat.solverStep == null) setSolverStep(0);
       }
 
       if (beat.lens) setSceneLens(beat.lens);
@@ -816,10 +826,18 @@ export default function WytheWorkspacePage() {
         !beat.chronicleTimeline &&
         beat.framingPreset === 'iso_overview' &&
         !beat.zWytheSlice &&
+        !beat.solverInterior &&
+        beat.solverStep == null &&
         (beat.zoomStratum == null || beat.zoomStratum === 1);
 
       if (beat.zoomStratum != null && (!isFilterOnlyMove || beat.zoomStratum !== 1)) {
         setRequestedZoomStratum(beat.zoomStratum);
+      }
+      if (beat.solverInterior != null) {
+        setSolverInterior(beat.solverInterior);
+      }
+      if (beat.solverStep != null) {
+        setSolverStep(Math.max(0, Math.min(512, Math.trunc(beat.solverStep))));
       }
 
       if (beat.workingSetOnly === true) {
@@ -996,6 +1014,8 @@ export default function WytheWorkspacePage() {
           zoom_stratum: isFilterOnlyMove
             ? curView.requestedZoomStratum
             : beat.zoomStratum ?? (beat.resetFilters ? 1 : curView.requestedZoomStratum),
+          solver_interior: beat.solverInterior ?? (beat.resetFilters ? false : curView.solverInterior),
+          solver_step: beat.solverStep ?? (beat.resetFilters ? 0 : curView.solverStep),
           chronicle_timeline: beat.chronicleTimeline ?? undefined,
         });
         if (hash.length > 1) {
@@ -1061,6 +1081,8 @@ export default function WytheWorkspacePage() {
           isTimelineStep: true,
           zWytheSlice: selected.zWytheSlice,
           zoomStratum: selected.zoomStratum,
+          solverInterior: selected.solverInterior,
+          solverStep: selected.solverStep,
           framingPreset: selected.framingPreset,
           caption: selected.caption,
           chronicleTimeline: cmd.chronicle_timeline
@@ -1099,6 +1121,8 @@ export default function WytheWorkspacePage() {
         isTimelineStep: false,
         zWytheSlice: cmd.z_wythe_slice ?? null,
         zoomStratum: cmd.zoom_stratum ?? 1,
+        solverInterior: cmd.solver_interior ?? null,
+        solverStep: cmd.solver_step ?? null,
         framingPreset: cmd.framing_preset ?? 'iso_overview',
         caption: cmd.caption,
         chronicleTimeline: cmd.chronicle_timeline ?? null,
@@ -1604,6 +1628,8 @@ export default function WytheWorkspacePage() {
         framing_preset: currentAgentBeat?.framingPreset ?? 'iso_overview',
         z_wythe_slice: zWytheSlice !== 'all' ? zWytheSlice : undefined,
         zoom_stratum: requestedZoomStratum,
+        solver_interior: solverInterior ? true : undefined,
+        solver_step: solverStep > 0 || solverInterior ? solverStep : undefined,
         chronicle_timeline: agentCamState.activeEvent?.command.chronicle_timeline
           ? {
               ...agentCamState.activeEvent.command.chronicle_timeline,
@@ -1638,6 +1664,8 @@ export default function WytheWorkspacePage() {
       hubFocusId,
       zWytheSlice,
       requestedZoomStratum,
+      solverInterior,
+      solverStep,
       agentCamState.activeEvent?.command.chronicle_timeline,
       agentCamState.stepIndex,
     ],
@@ -1667,6 +1695,8 @@ export default function WytheWorkspacePage() {
     hubFocusId,
     zWytheSlice,
     requestedZoomStratum,
+    solverInterior,
+    solverStep,
     framingPreset: currentAgentBeat?.framingPreset ?? 'iso_overview',
     focusNodeIds: currentAgentBeat?.focusNodeIds ?? [],
     highlightEdgeIds: currentAgentBeat?.highlightEdgeIds ?? [],
@@ -1963,7 +1993,31 @@ export default function WytheWorkspacePage() {
     setAgentCameraRequest(null);
     setRequestedZoomStratum(1);
     setZWytheSlice('all');
+    setSolverInterior(false);
+    setSolverStep(0);
   }, []);
+
+  const handleToggleSolverInterior = useCallback(() => {
+    setSolverInterior((prev) => !prev);
+  }, []);
+
+  const handleStepSolverStep = useCallback(
+    (delta: -1 | 1 | { index: number }) => {
+      const tel =
+        activeTimelineItems[
+          Math.min(agentCamState.stepIndex, Math.max(0, activeTimelineItems.length - 1))
+        ]?.solverTelemetry ??
+        activeTimelineItems.find((it) => Boolean(it.solverTelemetry))?.solverTelemetry ??
+        null;
+      const total = Math.max(1, tel?.keyframes?.length ?? 1);
+      setSolverStep((prev) =>
+        typeof delta === 'number'
+          ? (prev + delta + total) % total
+          : Math.max(0, Math.min(total - 1, delta.index)),
+      );
+    },
+    [activeTimelineItems, agentCamState.stepIndex],
+  );
 
   const handleOverviewAgentTimeline = useCallback(() => {
     const overviewIds = collectTimelineOverviewNodeIds(activeTimelineItems);
@@ -2283,6 +2337,8 @@ export default function WytheWorkspacePage() {
         hub_focus_id: hubFocusId,
         z_wythe_slice: zWytheSlice,
         zoom_stratum: requestedZoomStratum,
+        solver_interior: solverInterior,
+        solver_step: solverStep,
         chronicle_timeline_id: agentCamState.chronicleTimelineId,
         chronicle_phase_index: agentCamState.chronicleTimelineId ? agentCamState.stepIndex : null,
         active_trace_route: activeTraceChain
@@ -2597,6 +2653,8 @@ export default function WytheWorkspacePage() {
           hub_focus_id: hubFocusId,
           z_wythe_slice: zWytheSlice,
           zoom_stratum: requestedZoomStratum,
+          solver_interior: solverInterior,
+          solver_step: solverStep,
           chronicle_timeline_id: agentCamState.chronicleTimelineId,
           chronicle_phase_index: agentCamState.chronicleTimelineId ? agentCamState.stepIndex : null,
           active_trace_route: activeTraceChain
@@ -4340,6 +4398,8 @@ export default function WytheWorkspacePage() {
                       agentTimelinePlaying={agentCamState.isPlaying}
                       agentPermalinkHash={activePermalinkHash}
                       chronicleMeta={chronicleMeta}
+                      solverInterior={solverInterior}
+                      solverStep={solverStep}
                       hasPendingAgentCommand={Boolean(agentCamState.pendingEventWhilePaused)}
                       onHumanInputYield={handleHumanYield}
                       onToggleAgentFollow={handleToggleAgentFollow}
@@ -4348,6 +4408,8 @@ export default function WytheWorkspacePage() {
                       onToggleAgentPlay={handleToggleAgentPlay}
                       onExitAgentTimeline={handleExitAgentTimeline}
                       onOverviewAgentTimeline={handleOverviewAgentTimeline}
+                      onToggleSolverInterior={handleToggleSolverInterior}
+                      onStepSolverStep={handleStepSolverStep}
                       onChangeZWytheSlice={setZWytheSlice}
                       onlyFlagged={onlyFlagged}
                       isolateCone={isolateCone}
@@ -4471,6 +4533,8 @@ export default function WytheWorkspacePage() {
                     activeAgentCaption={currentAgentBeat?.caption ?? ''}
                     activeAgentFocusIds={currentAgentBeat?.focusNodeIds ?? []}
                     chronicleMeta={chronicleMeta}
+                    solverInterior={solverInterior}
+                    solverStep={solverStep}
                     activeSlug={activeSlug}
                     sessionId={activeSessionId}
                     clientId={tabClientId}
@@ -4490,6 +4554,8 @@ export default function WytheWorkspacePage() {
                     onToggleAgentPlay={handleToggleAgentPlay}
                     onExitAgentTimeline={handleExitAgentTimeline}
                     onOverviewAgentTimeline={handleOverviewAgentTimeline}
+                    onToggleSolverInterior={handleToggleSolverInterior}
+                    onStepSolverStep={handleStepSolverStep}
                     onHumanNavigateYield={() => handleHumanYield('keydown_nav')}
                     onSelectNode={setSelectedNodeId}
                   />

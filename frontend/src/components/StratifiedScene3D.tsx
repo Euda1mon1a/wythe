@@ -16,6 +16,10 @@ import type {
 } from '@/api/atlas';
 import { copyTextToClipboard } from '@/lib/clipboard';
 import {
+  computeInteriorKeyframeState,
+  renderSolverInteriorInGroup,
+} from '@/lib/solverInterior3D';
+import {
   computeCameraTransition,
   solveSemanticCameraFraming,
   type ChronicleTraceMeta,
@@ -102,6 +106,8 @@ interface StratifiedScene3DProps {
   agentTimelinePlaying?: boolean;
   agentPermalinkHash?: string;
   chronicleMeta?: ChronicleTraceMeta | null;
+  solverInterior?: boolean;
+  solverStep?: number;
   hasPendingAgentCommand?: boolean;
   onHumanInputYield?: (reason: HumanInputInterruptKind) => void;
   onToggleAgentFollow?: () => void;
@@ -110,6 +116,8 @@ interface StratifiedScene3DProps {
   onToggleAgentPlay?: () => void;
   onExitAgentTimeline?: () => void;
   onOverviewAgentTimeline?: () => void;
+  onToggleSolverInterior?: () => void;
+  onStepSolverStep?: (step: -1 | 1 | { index: number }) => void;
   onChangeZWytheSlice?: (slice: ZWytheSliceChoice) => void;
   onlyFlagged: boolean;
   isolateCone?: boolean;
@@ -293,6 +301,8 @@ export function StratifiedScene3D({
   agentTimelinePlaying = false,
   agentPermalinkHash = '',
   chronicleMeta = null,
+  solverInterior = false,
+  solverStep = 0,
   hasPendingAgentCommand = false,
   onHumanInputYield,
   onToggleAgentFollow,
@@ -301,6 +311,8 @@ export function StratifiedScene3D({
   onToggleAgentPlay,
   onExitAgentTimeline,
   onOverviewAgentTimeline,
+  onToggleSolverInterior,
+  onStepSolverStep,
   onChangeZWytheSlice,
   onlyFlagged,
   isolateCone = false,
@@ -357,6 +369,32 @@ export function StratifiedScene3D({
   const agentFollowModeRef = useRef(agentFollowMode);
   const [copiedPermalink, setCopiedPermalink] = useState(false);
   const [showHudSubsteps, setShowHudSubsteps] = useState(false);
+  const [interiorPlaying, setInteriorPlaying] = useState(false);
+
+  const activeSolverTelemetry = useMemo(() => {
+    if (agentTimelineItems.length === 0) return null;
+    const cur =
+      agentTimelineItems[Math.min(agentTimelineStepIndex, agentTimelineItems.length - 1)];
+    return (
+      cur?.solverTelemetry ??
+      agentTimelineItems.find((it) => Boolean(it.solverTelemetry))?.solverTelemetry ??
+      null
+    );
+  }, [agentTimelineItems, agentTimelineStepIndex]);
+
+  useEffect(() => {
+    if (!solverInterior || !interiorPlaying || !activeSolverTelemetry) return;
+    if (
+      typeof window !== 'undefined' &&
+      window.matchMedia('(prefers-reduced-motion: reduce)').matches
+    ) {
+      return;
+    }
+    const id = window.setInterval(() => {
+      onStepSolverStep?.(1);
+    }, 1100);
+    return () => window.clearInterval(id);
+  }, [solverInterior, interiorPlaying, activeSolverTelemetry, onStepSolverStep]);
   const cameraSweepRef = useRef<{
     startMs: number;
     fromPos: [number, number, number];
@@ -1472,6 +1510,27 @@ export function StratifiedScene3D({
       contentGroup.add(new THREE.Line(traceGeo, traceMat));
     }
 
+    if (solverInterior && activeSolverTelemetry) {
+      const firstFocusedId = [...(agentFocusNodeIds ?? [])].find((id) => positions.has(id));
+      const basePos = firstFocusedId ? positions.get(firstFocusedId) : undefined;
+      const z2 = lifecycleProj?.wytheZ.get(2) ?? (basePos ? basePos[2] : 14);
+      const anchorCenter: [number, number, number] = [
+        basePos ? basePos[0] : 0,
+        flatten2D ? 2.5 : (basePos ? Math.max(4, basePos[1] + 5.0) : 10),
+        z2,
+      ];
+      const reducedMotion =
+        typeof window !== 'undefined' &&
+        window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+      renderSolverInteriorInGroup(
+        contentGroup,
+        activeSolverTelemetry,
+        solverStep,
+        anchorCenter,
+        reducedMotion,
+      );
+    }
+
     syncCameraTelemetry();
   }, [
     visibleNodes,
@@ -1503,6 +1562,9 @@ export function StratifiedScene3D({
     agentHighlightEdgeIds,
     agentTimelineItems,
     agentTimelineStepIndex,
+    solverInterior,
+    solverStep,
+    activeSolverTelemetry,
     containerEntrypointIds,
     syncCameraTelemetry,
   ]);
@@ -2069,8 +2131,95 @@ export function StratifiedScene3D({
                           Overview
                         </button>
                       )}
+                      {activeSolverTelemetry && onToggleSolverInterior && (
+                        <button
+                          type="button"
+                          aria-pressed={solverInterior}
+                          onClick={onToggleSolverInterior}
+                          className={`border px-1.5 py-0.5 text-[9px] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-teal-400 ${
+                            solverInterior
+                              ? 'border-emerald-300 bg-emerald-500/25 font-semibold text-emerald-100'
+                              : 'border-cyan-500/45 bg-cyan-950/60 text-cyan-200 hover:border-cyan-300'
+                          }`}
+                        >
+                          {solverInterior ? 'Exit Solver Interior (Z=2)' : 'Step Inside Solver (Z=2)'}
+                        </button>
+                      )}
                     </div>
                   )}
+                  {solverInterior && activeSolverTelemetry && (() => {
+                    const comp = computeInteriorKeyframeState(activeSolverTelemetry, solverStep);
+                    const kf = comp.keyframe;
+                    return (
+                      <div className="space-y-1 border border-emerald-500/40 bg-slate-900/90 p-1.5 text-[10px]">
+                        <div className="flex flex-wrap items-center justify-between gap-1">
+                          <span className="font-semibold text-emerald-300">
+                            Z=2 Solver Interior ({kf.step_index + 1}/{comp.totalSteps}) · {kf.recorded_clock_label}
+                          </span>
+                          <span className="border border-cyan-500/40 bg-cyan-950/60 px-1 py-0.5 text-[9px] text-cyan-200">
+                            {comp.boundSide === 'ceiling' ? 'MAXIMIZE CEILING' : 'MINIMIZE FLOOR'}
+                          </span>
+                        </div>
+                        <div className="flex flex-wrap items-center gap-2 font-mono text-[9px] text-slate-200">
+                          <span>Worker: {kf.worker}</span>
+                          <span>Best: {kf.incumbent_objective ?? 'n/a'}</span>
+                          <span>Bound: {kf.best_bound ?? 'n/a'}</span>
+                          <span>Gap: {kf.gap_abs ?? 'n/a'}</span>
+                          {!kf.schedule_moved && kf.event_kind !== 'search_start' && (
+                            <span className="border border-amber-400/50 bg-amber-950/60 px-1 text-amber-200">
+                              Stationary best
+                            </span>
+                          )}
+                        </div>
+                        <div className="text-slate-300">{kf.caption}</div>
+                        <div className="flex flex-wrap items-center gap-1">
+                          {onStepSolverStep && (
+                            <>
+                              <button
+                                type="button"
+                                onClick={() => onStepSolverStep({ index: 0 })}
+                                aria-label="First solver interior step"
+                                className="border border-slate-700 bg-slate-950 px-1.5 py-0.5 text-slate-200 hover:border-emerald-400"
+                              >
+                                |&lt;
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() => onStepSolverStep(-1)}
+                                aria-label="Previous solver interior step"
+                                className="border border-slate-700 bg-slate-950 px-1.5 py-0.5 text-slate-200 hover:border-emerald-400"
+                              >
+                                Prev
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() => setInteriorPlaying((v) => !v)}
+                                className="border border-emerald-500/40 bg-emerald-950/60 px-1.5 py-0.5 text-emerald-200"
+                              >
+                                {interiorPlaying ? 'Pause' : 'Play'}
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() => onStepSolverStep(1)}
+                                aria-label="Next solver interior step"
+                                className="border border-slate-700 bg-slate-950 px-1.5 py-0.5 text-slate-200 hover:border-emerald-400"
+                              >
+                                Next
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() => onStepSolverStep({ index: Math.max(0, comp.totalSteps - 1) })}
+                                aria-label="Last solver interior step"
+                                className="border border-slate-700 bg-slate-950 px-1.5 py-0.5 text-slate-200 hover:border-emerald-400"
+                              >
+                                &gt;|
+                              </button>
+                            </>
+                          )}
+                        </div>
+                      </div>
+                    );
+                  })()}
                   <div className="flex flex-wrap items-center gap-1">
                     {onStepAgentTimeline && (
                       <button

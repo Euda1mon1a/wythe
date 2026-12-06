@@ -504,6 +504,10 @@ def build_viewport_permalink(
     if cmd.z_wythe_slice is not None:
         pairs.append(("z", urllib.parse.quote(cmd.z_wythe_slice, safe="")))
     pairs.append(("zoom", str(cmd.zoom_stratum)))
+    if cmd.solver_interior is True:
+        pairs.append(("interior", "1"))
+    if cmd.solver_step is not None and (cmd.solver_step > 0 or cmd.solver_interior is True):
+        pairs.append(("sstep", str(cmd.solver_step)))
     if cmd.chronicle_timeline is not None:
         pairs.append(
             ("chronicle", urllib.parse.quote(cmd.chronicle_timeline.timeline_id, safe=""))

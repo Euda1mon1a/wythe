@@ -68,6 +68,8 @@ GUI_VIEWPORT_PARITY_MAP: dict[str, tuple[str, str, str | None]] = {
     "hubFocusId": ("hub_focus_id", "hub_focus_id", "hub_focus_id"),
     "zWytheSlice": ("z_wythe_slice", "z_wythe_slice", "z_wythe_slice"),
     "requestedZoomStratum": ("zoom_stratum", "zoom_stratum", "zoom_stratum"),
+    "solverInterior": ("solver_interior", "solver_interior", "solver_interior"),
+    "solverStep": ("solver_step", "solver_step", "solver_step"),
     "askDrawerOpen": ("open_drawer", "open_drawer", None),
 }
 

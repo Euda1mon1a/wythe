@@ -318,6 +318,7 @@ class ParsedSolverSession:
     final_branches: int | None = None
     final_walltime: float | None = None
     sufficient_assumptions: tuple[int, ...] = ()
+    telemetry_events: tuple[dict[str, Any], ...] = ()
 
 
 _INT_CLEAN_RE = re.compile(r"[,\s_]")
@@ -513,6 +514,7 @@ class IncrementalSolverLogParser:
         self._run_branches: int | None = None
         self._run_walltime: float | None = None
         self._assumptions: list[int] = []
+        self._telemetry_events: list[dict[str, Any]] = []
 
     def _flush_current_run(self) -> None:
         if not self._in_run and self._run_status is None and not self._model_name:
@@ -556,7 +558,19 @@ class IncrementalSolverLogParser:
                 obj = json.loads(stripped[:65536])
             except (ValueError, RecursionError):
                 obj = None
-            if isinstance(obj, dict) and ("event" in obj or "step" in obj or "objective" in obj):
+            if isinstance(obj, dict) and any(
+                k in obj
+                for k in (
+                    "event",
+                    "step",
+                    "objective",
+                    "bricks",
+                    "brick_energies",
+                    "frustration_transfers",
+                    "macro_spins",
+                    "conflicts_hz",
+                )
+            ):
                 self._ingest_telemetry_obj(obj)
                 return
 
@@ -918,6 +932,8 @@ class IncrementalSolverLogParser:
 
     def _ingest_telemetry_obj(self, obj: dict[str, Any]) -> None:
         self._telemetry_count += 1
+        if len(self._telemetry_events) < 2000:
+            self._telemetry_events.append(obj)
         ev_type = str(obj.get("event") or "incumbent").lower()
         wt_raw = obj.get("wall_time") if "wall_time" in obj else obj.get("walltime")
         wt = float(wt_raw) if isinstance(wt_raw, (int, float)) and not isinstance(wt_raw, bool) else self._max_walltime
@@ -1051,6 +1067,7 @@ class IncrementalSolverLogParser:
             final_branches=self._run_branches,
             final_walltime=self._run_walltime if self._run_walltime is not None else (self._max_walltime or None),
             sufficient_assumptions=tuple(self._assumptions),
+            telemetry_events=tuple(self._telemetry_events),
         )
 
 

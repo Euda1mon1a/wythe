@@ -4670,6 +4670,16 @@
               }
             ],
             "title": "Last Improvement Sec"
+          },
+          "solver_telemetry": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/SolverInteriorTelemetry"
+              },
+              {
+                "type": "null"
+              }
+            ]
           }
         },
         "additionalProperties": false,
@@ -11102,6 +11112,230 @@
         ],
         "title": "SnapshotComparisonReport"
       },
+      "SolverBrickEnergySample": {
+        "properties": {
+          "brick_id": {
+            "type": "string",
+            "maxLength": 120,
+            "minLength": 1,
+            "title": "Brick Id"
+          },
+          "label": {
+            "type": "string",
+            "maxLength": 140,
+            "minLength": 1,
+            "title": "Label"
+          },
+          "node_id": {
+            "anyOf": [
+              {
+                "type": "string",
+                "maxLength": 200
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Node Id"
+          },
+          "energy": {
+            "type": "number",
+            "title": "Energy",
+            "default": 0.0
+          },
+          "normalized_heat": {
+            "type": "number",
+            "maximum": 1.0,
+            "minimum": 0.0,
+            "title": "Normalized Heat",
+            "default": 0.0
+          },
+          "delta_energy": {
+            "type": "number",
+            "title": "Delta Energy",
+            "default": 0.0
+          },
+          "macro_spin": {
+            "type": "number",
+            "maximum": 1.0,
+            "minimum": -1.0,
+            "title": "Macro Spin",
+            "default": 0.0
+          },
+          "soft_slack_violation": {
+            "type": "number",
+            "minimum": 0.0,
+            "title": "Soft Slack Violation",
+            "default": 0.0
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "brick_id",
+          "label"
+        ],
+        "title": "SolverBrickEnergySample"
+      },
+      "SolverFrustrationTransfer": {
+        "properties": {
+          "from_brick_id": {
+            "type": "string",
+            "maxLength": 120,
+            "minLength": 1,
+            "title": "From Brick Id"
+          },
+          "to_brick_id": {
+            "type": "string",
+            "maxLength": 120,
+            "minLength": 1,
+            "title": "To Brick Id"
+          },
+          "delta_from": {
+            "type": "number",
+            "maximum": 0.0,
+            "title": "Delta From"
+          },
+          "delta_to": {
+            "type": "number",
+            "minimum": 0.0,
+            "title": "Delta To"
+          },
+          "coupling_weight": {
+            "type": "number",
+            "maximum": 1000000.0,
+            "minimum": 0.0,
+            "title": "Coupling Weight",
+            "default": 1.0
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "from_brick_id",
+          "to_brick_id",
+          "delta_from",
+          "delta_to"
+        ],
+        "title": "SolverFrustrationTransfer"
+      },
+      "SolverInteriorTelemetry": {
+        "properties": {
+          "telemetry_tier": {
+            "type": "string",
+            "enum": [
+              "stock_log",
+              "python_callback",
+              "cpp_instrumentation"
+            ],
+            "title": "Telemetry Tier",
+            "default": "stock_log"
+          },
+          "optimization_direction": {
+            "type": "string",
+            "enum": [
+              "maximize",
+              "minimize",
+              "unknown"
+            ],
+            "title": "Optimization Direction",
+            "default": "unknown"
+          },
+          "status": {
+            "type": "string",
+            "maxLength": 40,
+            "title": "Status",
+            "default": "UNKNOWN"
+          },
+          "model_name": {
+            "type": "string",
+            "maxLength": 120,
+            "title": "Model Name",
+            "default": ""
+          },
+          "workers_configured": {
+            "anyOf": [
+              {
+                "type": "integer",
+                "maximum": 2048.0,
+                "minimum": 1.0
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Workers Configured"
+          },
+          "best_objective": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Best Objective"
+          },
+          "best_bound": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Best Bound"
+          },
+          "optimal_proved": {
+            "type": "boolean",
+            "title": "Optimal Proved",
+            "default": false
+          },
+          "automated_security_audit": {
+            "type": "boolean",
+            "const": false,
+            "title": "Automated Security Audit",
+            "default": false
+          },
+          "workers": {
+            "items": {
+              "$ref": "#/components/schemas/SolverWorkerSample"
+            },
+            "type": "array",
+            "maxItems": 32,
+            "title": "Workers"
+          },
+          "bricks": {
+            "items": {
+              "$ref": "#/components/schemas/SolverBrickEnergySample"
+            },
+            "type": "array",
+            "maxItems": 64,
+            "title": "Bricks"
+          },
+          "frustration_transfers": {
+            "items": {
+              "$ref": "#/components/schemas/SolverFrustrationTransfer"
+            },
+            "type": "array",
+            "maxItems": 48,
+            "title": "Frustration Transfers"
+          },
+          "keyframes": {
+            "items": {
+              "$ref": "#/components/schemas/SolverTrajectoryKeyframe"
+            },
+            "type": "array",
+            "maxItems": 256,
+            "title": "Keyframes"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "title": "SolverInteriorTelemetry"
+      },
       "SolverSemanticComparison": {
         "properties": {
           "raw_schedule_equal": {
@@ -11192,6 +11426,213 @@
         ],
         "title": "SolverSemanticComparison",
         "description": "Semantic multi-solution solver comparison (invariants over raw grid equality)."
+      },
+      "SolverTrajectoryKeyframe": {
+        "properties": {
+          "step_index": {
+            "type": "integer",
+            "maximum": 512.0,
+            "minimum": 0.0,
+            "title": "Step Index"
+          },
+          "event_kind": {
+            "type": "string",
+            "enum": [
+              "search_start",
+              "incumbent",
+              "bound_tightening",
+              "optimal_proof",
+              "halt"
+            ],
+            "title": "Event Kind"
+          },
+          "wall_time_sec": {
+            "type": "number",
+            "maximum": 604800.0,
+            "minimum": 0.0,
+            "title": "Wall Time Sec"
+          },
+          "recorded_clock_label": {
+            "type": "string",
+            "maxLength": 48,
+            "title": "Recorded Clock Label",
+            "default": "0.00s"
+          },
+          "worker": {
+            "type": "string",
+            "maxLength": 80,
+            "title": "Worker",
+            "default": "portfolio"
+          },
+          "incumbent_objective": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Incumbent Objective"
+          },
+          "best_bound": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Best Bound"
+          },
+          "gap_abs": {
+            "anyOf": [
+              {
+                "type": "number",
+                "minimum": 0.0
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Gap Abs"
+          },
+          "gap_ratio": {
+            "anyOf": [
+              {
+                "type": "number",
+                "minimum": 0.0
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Gap Ratio"
+          },
+          "schedule_moved": {
+            "type": "boolean",
+            "title": "Schedule Moved",
+            "default": false
+          },
+          "basin_u": {
+            "type": "number",
+            "maximum": 1.0,
+            "minimum": -1.0,
+            "title": "Basin U",
+            "default": 0.0
+          },
+          "basin_v": {
+            "type": "number",
+            "maximum": 1.0,
+            "minimum": -1.0,
+            "title": "Basin V",
+            "default": 0.0
+          },
+          "energy_level": {
+            "type": "number",
+            "maximum": 1.0,
+            "minimum": 0.0,
+            "title": "Energy Level",
+            "default": 0.5
+          },
+          "caption": {
+            "type": "string",
+            "maxLength": 320,
+            "title": "Caption",
+            "default": ""
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "step_index",
+          "event_kind",
+          "wall_time_sec"
+        ],
+        "title": "SolverTrajectoryKeyframe"
+      },
+      "SolverWorkerSample": {
+        "properties": {
+          "worker": {
+            "type": "string",
+            "maxLength": 80,
+            "minLength": 1,
+            "title": "Worker"
+          },
+          "role": {
+            "type": "string",
+            "maxLength": 48,
+            "title": "Role",
+            "default": "portfolio"
+          },
+          "incumbents_found": {
+            "type": "integer",
+            "maximum": 1000000.0,
+            "minimum": 0.0,
+            "title": "Incumbents Found",
+            "default": 0
+          },
+          "bound_tightenings": {
+            "type": "integer",
+            "maximum": 1000000.0,
+            "minimum": 0.0,
+            "title": "Bound Tightenings",
+            "default": 0
+          },
+          "share_ratio": {
+            "type": "number",
+            "maximum": 1.0,
+            "minimum": 0.0,
+            "title": "Share Ratio",
+            "default": 0.0
+          },
+          "accepted_moves": {
+            "anyOf": [
+              {
+                "type": "integer",
+                "maximum": 10000000.0,
+                "minimum": 0.0
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Accepted Moves"
+          },
+          "trial_moves": {
+            "anyOf": [
+              {
+                "type": "integer",
+                "maximum": 10000000.0,
+                "minimum": 0.0
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Trial Moves"
+          },
+          "conflicts_hz": {
+            "anyOf": [
+              {
+                "type": "number",
+                "maximum": 1000000000.0,
+                "minimum": 0.0
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Conflicts Hz"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "worker"
+        ],
+        "title": "SolverWorkerSample"
       },
       "SourceSnippetLine": {
         "properties": {
@@ -12318,6 +12759,30 @@
             "title": "Zoom Stratum",
             "default": 1
           },
+          "solver_interior": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Solver Interior"
+          },
+          "solver_step": {
+            "anyOf": [
+              {
+                "type": "integer",
+                "maximum": 512.0,
+                "minimum": 0.0
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Solver Step"
+          },
           "framing_preset": {
             "type": "string",
             "enum": [
@@ -12699,6 +13164,16 @@
             ],
             "title": "Zoom Stratum",
             "default": 1
+          },
+          "solver_interior": {
+            "type": "boolean",
+            "title": "Solver Interior",
+            "default": false
+          },
+          "solver_step": {
+            "type": "integer",
+            "title": "Solver Step",
+            "default": 0
           },
           "chronicle_timeline_id": {
             "anyOf": [
@@ -13197,6 +13672,18 @@
             ],
             "title": "Zoom Stratum",
             "default": 1
+          },
+          "solver_interior": {
+            "type": "boolean",
+            "title": "Solver Interior",
+            "default": false
+          },
+          "solver_step": {
+            "type": "integer",
+            "maximum": 512.0,
+            "minimum": 0.0,
+            "title": "Solver Step",
+            "default": 0
           },
           "chronicle_timeline_id": {
             "anyOf": [
@@ -14839,6 +15326,30 @@
             ],
             "title": "Zoom Stratum",
             "default": 1
+          },
+          "solver_interior": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Solver Interior"
+          },
+          "solver_step": {
+            "anyOf": [
+              {
+                "type": "integer",
+                "maximum": 512.0,
+                "minimum": 0.0
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Solver Step"
           },
           "framing_preset": {
             "type": "string",

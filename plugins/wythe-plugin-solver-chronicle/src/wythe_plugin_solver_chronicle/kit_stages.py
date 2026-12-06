@@ -252,6 +252,32 @@ class _StageRuntimeState:
     run_index_seen: int | None = None
 
 
+def _optional_solver_telemetry(
+    *,
+    session: ParsedSolverSession | None,
+    run: Any | None,
+    ast_profile: Any | None,
+) -> Any | None:
+    try:
+        from wythe_plugin_solver_telemetry.ortools_hooks import (
+            ParsedTelemetryBundle,
+            parse_telemetry_jsonl_lines,
+        )
+        from wythe_plugin_solver_telemetry.trajectory import (
+            build_solver_interior_telemetry,
+        )
+    except ImportError:
+        return None
+    raw_ev = getattr(session, "telemetry_events", ()) if session is not None else ()
+    bundle = parse_telemetry_jsonl_lines(raw_ev) if raw_ev else ParsedTelemetryBundle()
+    return build_solver_interior_telemetry(
+        session=session,
+        run=run,
+        ast_profile=ast_profile,
+        telemetry_bundle=bundle,
+    )
+
+
 class SolverKitTracker:
     """Tracks ordered execution of declarative kit stages across logs and OTLP spans."""
 
@@ -308,6 +334,7 @@ class SolverKitTracker:
         halted: bool,
         halt_reason: str | None,
         clean_plain_fn: Any,
+        ast_profile: Any | None = None,
     ) -> tuple[list[ChronicleFrame], int, str, str, Literal["live_stream", "log_replay", "static_blueprint", "mixed_trace_log"]]:
         has_logs = self._line_count > 0 or (session is not None and session.line_count > 0)
         has_traces = any(bool(s.trace_spans) for s in self._states)
@@ -438,6 +465,11 @@ class SolverKitTracker:
             else:
                 cap = b.stage.summary or b.stage.label
 
+            solver_tel = (
+                _optional_solver_telemetry(session=session, run=matched_run, ast_profile=ast_profile)
+                if b.stage.is_solver_stage and matched_run is not None
+                else None
+            )
             frames.append(
                 ChronicleFrame(
                     phase_index=i,
@@ -453,6 +485,7 @@ class SolverKitTracker:
                     verification_status=ver_status,
                     observed_at_label=st.last_marker_time_label or st.observed_at_label,
                     last_improvement_sec=last_imp,
+                    solver_telemetry=solver_tel,
                 )
             )
 

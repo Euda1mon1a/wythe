@@ -5,6 +5,7 @@ import type {
   ChronicleFrame,
   ChronicleTimeline,
   FramingPreset,
+  SolverInteriorTelemetry,
   TierFilterChoice,
   TourKeyframe,
   ViewportCommand,
@@ -400,6 +401,9 @@ export interface NormalizedTimelineItem {
   verificationStatus?: 'verified' | 'pending' | 'unverified' | 'not_applicable' | null;
   observedAtLabel?: string | null;
   lastImprovementSec?: number | null;
+  solverTelemetry?: SolverInteriorTelemetry | null;
+  solverInterior?: boolean | null;
+  solverStep?: number | null;
 }
 
 export interface ChronicleTraceMeta {
@@ -545,6 +549,8 @@ export function isPureDrawerRefreshCommand(
     cmd.active_tab == null &&
     cmd.hub_focus_id == null &&
     (cmd.zoom_stratum == null || cmd.zoom_stratum === 1) &&
+    cmd.solver_interior == null &&
+    cmd.solver_step == null &&
     (cmd.framing_preset == null || cmd.framing_preset === 'iso_overview') &&
     !cmd.caption
   );
@@ -719,6 +725,8 @@ export function normalizeViewportTimeline(
       framingPreset: kf.framing_preset ?? cmd.framing_preset ?? 'iso_overview',
       caption: sanitizeViewportPlainText(kf.caption || cmd.caption, 400),
       substeps: [],
+      solverInterior: kf.solver_interior ?? cmd.solver_interior ?? null,
+      solverStep: kf.solver_step ?? cmd.solver_step ?? null,
     }));
   }
   const chronFrames =
@@ -767,6 +775,9 @@ export function normalizeViewportTimeline(
       verificationStatus: cf.verification_status ?? null,
       observedAtLabel: cf.observed_at_label ? sanitizeViewportPlainText(cf.observed_at_label, 64) : null,
       lastImprovementSec: typeof cf.last_improvement_sec === 'number' ? cf.last_improvement_sec : null,
+      solverTelemetry: cf.solver_telemetry ?? null,
+      solverInterior: cmd.solver_interior ?? null,
+      solverStep: cmd.solver_step ?? null,
     }));
   }
   return [];
@@ -1072,6 +1083,12 @@ export function buildViewportPermalinkHash(cmd: Partial<ViewportCommand>): strin
   }
   const zoom: 1 | 2 | 3 = cmd.zoom_stratum === 2 || cmd.zoom_stratum === 3 ? cmd.zoom_stratum : 1;
   parts.push(`zoom=${zoom}`);
+  if (cmd.solver_interior === true) {
+    parts.push('interior=1');
+  }
+  if (typeof cmd.solver_step === 'number' && (cmd.solver_step > 0 || cmd.solver_interior === true)) {
+    parts.push(`sstep=${Math.max(0, Math.min(512, Math.trunc(cmd.solver_step)))}`);
+  }
   if (cmd.chronicle_timeline && cmd.chronicle_timeline.timeline_id) {
     parts.push(`chronicle=${encodeURIComponent(cmd.chronicle_timeline.timeline_id)}`);
     const phaseIdx = Math.max(
@@ -1245,6 +1262,12 @@ export function parseViewportPermalinkHash(
   const presetRaw = getDecoded('preset') as FramingPreset | null;
   const zRaw = getDecoded('z') as ZWytheSliceChoice | null;
   const zoomNum = Number(getDecoded('zoom') ?? '1');
+  const interiorVal = parseBoolParam('interior');
+  const sstepDecoded = getDecoded('sstep');
+  const sstepNum =
+    sstepDecoded !== null && /^\d+$/.test(sstepDecoded.trim())
+      ? Math.max(0, Math.min(512, Number(sstepDecoded.trim())))
+      : undefined;
   const findingRaw = sanitizeViewportPlainText(getDecoded('finding'), 120);
   const selectedNodeRaw = sanitizeViewportPlainText(getDecoded('selected_node'), 240);
   const selectedEdgeRaw = sanitizeViewportPlainText(getDecoded('selected_edge'), 240);
@@ -1301,6 +1324,8 @@ export function parseViewportPermalinkHash(
     ...(hubFocusRaw && HUB_FOCUS_ID_RE.test(hubFocusRaw) ? { hub_focus_id: hubFocusRaw } : {}),
     z_wythe_slice: zRaw && VALID_Z_SLICES.has(zRaw) ? zRaw : null,
     zoom_stratum: zoomNum === 2 || zoomNum === 3 ? zoomNum : 1,
+    ...(interiorVal !== undefined ? { solver_interior: interiorVal } : {}),
+    ...(sstepNum !== undefined ? { solver_step: sstepNum } : {}),
     framing_preset: presetRaw && VALID_PRESETS.has(presetRaw) ? presetRaw : 'iso_overview',
     caption: sanitizeViewportPlainText(getDecoded('caption'), 400),
     tour_keyframes: [],

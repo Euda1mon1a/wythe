@@ -3,13 +3,17 @@ import { test } from 'node:test';
 import type { ViewportCommandEvent } from '@/api/atlas';
 import {
   applyIncomingViewportEvent,
+  buildViewportPermalinkHash,
   collectTimelineOverviewNodeIds,
   createInitialAgentCameraState,
   extractChronicleTraceMeta,
+  isPureDrawerRefreshCommand,
   normalizeViewportTimeline,
+  parseViewportPermalinkHash,
   resumeAgentCameraFollow,
   selectChronicleEventFromState,
 } from '../wytheCameraChoreography';
+import { computeInteriorKeyframeState } from '../solverInterior3D';
 import { evaluateIncomingViewportCommand } from '../wytheInvestigationSession';
 
 function buildQueuedProbeEvent(overrides?: Partial<ViewportCommandEvent>): ViewportCommandEvent {
@@ -261,4 +265,52 @@ test('#158: Solver Kit chronicle meta sanitizes Jaeger links, finds history time
   assert.equal(items[0]?.evidenceStatus, 'observed_log');
   assert.equal(items[1]?.lastImprovementSec, 0.43);
   assert.deepEqual(collectTimelineOverviewNodeIds(items), ['t:items', 's:solve']);
+});
+
+test('#87: Solver Interior keeps best schedule stationary on pure bound cuts, flips maximize vs minimize slab, and round-trips parity', () => {
+  const maxState0 = {
+    telemetry_tier: 'stock_log' as const,
+    optimization_direction: 'maximize' as const,
+    status: 'OPTIMAL',
+    model_name: 'max_m',
+    optimal_proved: true,
+    automated_security_audit: false as const,
+    workers: [{ worker: 'graph_cst_lns', role: 'lns', incumbents_found: 1, bound_tightenings: 0, share_ratio: 0.5 }],
+    bricks: [{ brick_id: 'b1', label: 'c1', energy: 5, normalized_heat: 0.4, delta_energy: 0, macro_spin: 0.8, soft_slack_violation: 0 }],
+    frustration_transfers: [],
+    keyframes: [
+      { step_index: 0, event_kind: 'incumbent' as const, wall_time_sec: 0.43, recorded_clock_label: '0.43s', worker: 'graph_cst_lns', incumbent_objective: 261465, best_bound: 261477, gap_abs: 12, gap_ratio: 0.0001, schedule_moved: true, basin_u: 0.2, basin_v: -0.3, energy_level: 0.8, caption: 'best' },
+      { step_index: 1, event_kind: 'bound_tightening' as const, wall_time_sec: 0.55, recorded_clock_label: '0.55s', worker: 'rins_lns', incumbent_objective: 261465, best_bound: 261468, gap_abs: 3, gap_ratio: 0.00001, schedule_moved: false, basin_u: 0.2, basin_v: -0.3, energy_level: 0.8, caption: 'cut' },
+      { step_index: 2, event_kind: 'optimal_proof' as const, wall_time_sec: 0.61, recorded_clock_label: '0.61s', worker: 'reduced_costs', incumbent_objective: 261465, best_bound: 261465, gap_abs: 0, gap_ratio: 0, schedule_moved: false, basin_u: 0.2, basin_v: -0.3, energy_level: 0.8, caption: 'proved' },
+    ],
+  };
+
+  const s0 = computeInteriorKeyframeState(maxState0, 0);
+  const s1 = computeInteriorKeyframeState(maxState0, 1);
+  const s2 = computeInteriorKeyframeState(maxState0, 2);
+  assert.deepEqual(s1.bestPosition3D, s0.bestPosition3D);
+  assert.deepEqual(s2.bestPosition3D, s0.bestPosition3D);
+  assert.equal(s0.boundSide, 'ceiling');
+  assert.ok(s0.boundElevationY > s0.bestPosition3D[1]);
+  assert.ok(s1.boundElevationY > s2.boundElevationY);
+  assert.equal(s2.boundElevationY, s2.bestPosition3D[1]);
+
+  const minState = computeInteriorKeyframeState({ ...maxState0, optimization_direction: 'minimize' }, 0);
+  assert.equal(minState.boundSide, 'floor');
+  assert.ok(minState.boundElevationY < minState.bestPosition3D[1]);
+
+  const hash = buildViewportPermalinkHash({
+    target_slug: 'audit',
+    solver_interior: true,
+    solver_step: 2,
+  });
+  assert.ok(hash.includes('interior=1'));
+  assert.ok(hash.includes('sstep=2'));
+  const parsed = parseViewportPermalinkHash(hash, 'audit');
+  assert.equal(parsed?.solver_interior, true);
+  assert.equal(parsed?.solver_step, 2);
+  assert.equal(
+    isPureDrawerRefreshCommand({ refresh_session_id: 's1', solver_interior: true }),
+    false,
+  );
 });

@@ -44,7 +44,7 @@ _SAFE_ATTR_KEYS: Final[frozenset[str]] = frozenset(
         "wythe.stage",
         "wythe.run_id",
         "run_id",
-        "aapm.run_id",
+        "solver.run_id",
         "db.system",
         "db.name",
         "db.operation",
@@ -180,7 +180,7 @@ def _parse_otlp_payload(doc: Any) -> list[CorrelatedTraceSpan]:
                 status_obj = sp.get("status") if isinstance(sp.get("status"), dict) else {}
                 st_code = str(status_obj.get("code") or "ok").lower()
                 st_norm = "error" if "err" in st_code or st_code == "2" else "ok"
-                run_id = attrs.get("wythe.run_id") or attrs.get("run_id") or attrs.get("aapm.run_id")
+                run_id = attrs.get("wythe.run_id") or attrs.get("run_id") or attrs.get("solver.run_id")
                 spans.append(
                     CorrelatedTraceSpan(
                         trace_id=str(sp.get("traceId") or "").strip(),
@@ -213,7 +213,7 @@ def _parse_otlp_payload(doc: Any) -> list[CorrelatedTraceSpan]:
             dur_us = sp.get("duration")
             dur_ms = round(float(dur_us) / 1000.0, 2) if isinstance(dur_us, (int, float)) else None
             err_flag = attrs.get("error", "").lower() == "true"
-            run_id = attrs.get("wythe.run_id") or attrs.get("run_id") or attrs.get("aapm.run_id")
+            run_id = attrs.get("wythe.run_id") or attrs.get("run_id") or attrs.get("solver.run_id")
             spans.append(
                 CorrelatedTraceSpan(
                     trace_id=str(sp.get("traceID") or tr_entry.get("traceID") or "").strip(),

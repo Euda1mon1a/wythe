@@ -319,6 +319,8 @@ def record_ui_focus(
                 or _eff_field("hub_focus_id") != prev.get("hub_focus_id")
                 or _eff_field("z_wythe_slice") != prev.get("z_wythe_slice", "all")
                 or _eff_field("zoom_stratum") != prev.get("zoom_stratum", 1)
+                or _eff_field("solver_interior") != prev.get("solver_interior", False)
+                or _eff_field("solver_step") != prev.get("solver_step", 0)
                 or _eff_field("chronicle_timeline_id") != prev.get("chronicle_timeline_id")
                 or _eff_field("chronicle_phase_index") != prev.get("chronicle_phase_index")
             )
@@ -743,6 +745,15 @@ def explain_ui_focus(
     z_wythe_slice = str(saved.get("z_wythe_slice") or "all")
     raw_zoom = saved.get("zoom_stratum", 1)
     zoom_stratum = raw_zoom if raw_zoom in (1, 2, 3) and not isinstance(raw_zoom, bool) else 1
+    solver_interior = bool(saved.get("solver_interior", False))
+    raw_solver_step = saved.get("solver_step", 0)
+    solver_step = (
+        raw_solver_step
+        if isinstance(raw_solver_step, int)
+        and not isinstance(raw_solver_step, bool)
+        and 0 <= raw_solver_step <= 512
+        else 0
+    )
     raw_chronicle_id = saved.get("chronicle_timeline_id")
     chronicle_timeline_id = (
         str(raw_chronicle_id)[:64]
@@ -777,6 +788,11 @@ def explain_ui_focus(
             f"> Scene Controls: working_set_only=`{working_set_only}` | compact_visible=`{compact_visible}` | "
             f"flatten_2d=`{flatten_2d}` | group_by=`{group_by}` | z_wythe_slice=`{z_wythe_slice}` | "
             f"zoom_stratum=`{zoom_stratum}` | visible_nodes=`{visible_node_count}` (in_frustum=`{in_frustum_count}`)"
+            + (
+                f" | solver_interior=`{solver_interior}` (step={solver_step})"
+                if solver_interior
+                else ""
+            )
             + (
                 f" | chronicle=`{chronicle_timeline_id}#{chronicle_phase_index}`"
                 if chronicle_timeline_id is not None
@@ -941,6 +957,8 @@ def explain_ui_focus(
         hub_focus_id=hub_focus_id,
         z_wythe_slice=z_wythe_slice,
         zoom_stratum=zoom_stratum,  # type: ignore[arg-type]
+        solver_interior=solver_interior,
+        solver_step=solver_step,
         chronicle_timeline_id=chronicle_timeline_id,
         chronicle_phase_index=chronicle_phase_index,
         visible_node_count=visible_node_count,
