@@ -52,7 +52,8 @@ def _make_mini_solver_repo(repo_dir: Path) -> Path:
     (repo_dir / "backend" / "app" / "api").mkdir(parents=True)
     (repo_dir / "artifacts").mkdir(parents=True)
     (repo_dir / "backend" / "schema.sql").write_text(
-        "CREATE TABLE dispatch_slots (id SERIAL PRIMARY KEY, weight INTEGER NOT NULL);\n",
+        "CREATE TABLE dispatch_slots (id SERIAL PRIMARY KEY, weight INTEGER NOT NULL);\n"
+        "CREATE TABLE audit_events (id SERIAL PRIMARY KEY, kind TEXT NOT NULL);\n",
         encoding="utf-8",
     )
     (repo_dir / "backend" / "app" / "solvers" / "route_solver.py").write_text(
@@ -205,6 +206,7 @@ def test_158_kit_follow_otel_redaction_and_ui_focus_roundtrip(
                         "label": "CP-SAT dispatch solve",
                         "tier": "manipulate",
                         "source_paths": ["backend/app/solvers/route_solver.py"],
+                        "symbol_hints": ["solve_dispatch", "NonExistentHelper"],
                         "log_markers": ["Starting CP-SAT solver"],
                         "otel_span_names": ["solve_dispatch"],
                         "verifies_stage": True,
@@ -319,6 +321,8 @@ def test_158_kit_follow_otel_redaction_and_ui_focus_roundtrip(
     assert out["permalink"].startswith("http://127.0.0.1:8799/")
     assert [f["phase_key"] for f in out["chronicle_frames"]] == ["load", "solve", "publish"]
     assert all(f["status"] == "ok" for f in out["chronicle_frames"])
+    assert all(f["focus_node_ids"] for f in out["chronicle_frames"])
+    assert not any(f.get("unresolved_stage_key") for f in out["chronicle_frames"])
 
     factory = get_session_factory()
     with factory() as db:

@@ -179,11 +179,7 @@ def _node_matches_table(node: AtlasNode, tbl: str) -> bool:
     if node.tier != "truth":
         return False
     low_t = tbl.lower().removeprefix("t:")
-    return (
-        node.id.lower() in (tbl.lower(), f"t:{low_t}")
-        or node.label.lower() == low_t
-        or (node.symbol_name or "").lower() == low_t
-    )
+    return node.id.lower() in (tbl.lower(), f"t:{low_t}") or node.label.lower() == low_t
 
 
 def resolve_stage_atlas_bindings(
@@ -206,12 +202,23 @@ def resolve_stage_atlas_bindings(
         sym_matched: list[str] = []
         if st.symbol_hints:
             hints_l = [h.lower() for h in st.symbol_hints]
+            candidate_ids = {n.id for n in code_candidates}
+            edge_syms_by_node: dict[str, list[str]] = {}
+            for edge in report.edges:
+                if edge.symbol_links:
+                    if edge.source_id in candidate_ids:
+                        edge_syms_by_node.setdefault(edge.source_id, []).extend(edge.symbol_links)
+                    if edge.target_id in candidate_ids:
+                        edge_syms_by_node.setdefault(edge.target_id, []).extend(edge.symbol_links)
             for n in code_candidates:
-                hay = f"{n.id} {n.label} {n.symbol_name or ''}".lower()
+                edge_hay = " ".join(edge_syms_by_node.get(n.id, ()))
+                hay = f"{n.id} {n.label} {n.summary} {edge_hay}".lower()
                 if any(h in hay for h in hints_l):
                     sym_matched.append(n.id)
         if sym_matched:
             matched_ids.extend(sym_matched)
+            if st.source_paths:
+                matched_ids.extend(n.id for n in code_candidates)
         elif st.source_paths:
             matched_ids.extend(n.id for n in code_candidates)
 
