@@ -22,8 +22,42 @@ Optional companion plugin (`importlib.metadata.entry_points(group="wythe.plugins
    - `search_pathology` (`[3.Presolve]` / `[4.Search]` warning): Extreme coefficient ranges (`[1e+00, 1e+12]`), `>5x` presolve expansion blowups, and prolonged zero-incumbent / zero-LNS-acceptance stalls.
 
 4. **Solver Kit Stage Maps & Passive OTLP Trace Correlation (`kit_stages.py`, `otel_correlator.py`)**:
-   - Declare a pipeline in `--kit <stage-map.json>` (`Follow a solve`) and bind stages onto real scanned `TruthAtlasReport` nodes and edges.
-   - Pass `--otel-trace` (OTLP/Jaeger JSON or JSONL) with `--trace-id` / `--run-id` isolation, automatic SQL literal and secret redaction, and validated `--jaeger-url` / `WYTHE_JAEGER_URL` deep links.
+   - Declare a pipeline in `--kit <stage-map.json>` (`Follow a solve`) and bind stages onto real scanned `TruthAtlasReport` nodes and edges (see [User Guide](../../docs/user-guide.md)).
+   - Pass `--otel-trace` (OTLP JSON `resourceSpans`, Jaeger JSON `data[].spans[]`, or span JSONL) with `--trace-id` / `--run-id` isolation, automatic secret and SQL literal redaction, and validated `--jaeger-url` / `WYTHE_JAEGER_URL` deep links.
+   - **OTel span attributes:**
+     - Run isolation (`--run-id`): checks `wythe.run_id`, `solver.run_id`, or `run_id` in OTLP/Jaeger span attributes (and `attributes["wythe.run_id"]` or top-level `run_id` in flat span JSONL).
+     - Stage pinning: checks `wythe.stage` in OTLP/Jaeger/JSONL span attributes (or top-level `wythe_stage` in flat span JSONL) against kit `stage_id`, alongside `otel_span_names` substring matches (`otel_correlator.py` reads `wythe.stage`, not `solver.stage`).
+     - Multi-trace isolation & redaction: when multiple `trace_id` values exist without `--trace-id` or `--run-id`, traces are never blended; sensitive keys (`authorization`, `cookie`, `token`, `secret`, `password`, etc.) redact to `[REDACTED]` and SQL literals in `db.statement` / SQL attributes scrub to `'?'` / `?`.
+
+## CLI Reference (`wythe watch-solver` / `wythe-watch-solver`)
+
+Invoke via `wythe watch-solver [TARGET] [OPTIONS]` (or standalone `wythe-watch-solver`):
+
+| Flag | Purpose |
+| :--- | :--- |
+| `target` / `--target` | Target slug or filesystem path (positional or option) |
+| `--profile` | Stack profile slug or `auto` (default) |
+| `--log <path>` / `--stdin` | Passive CP-SAT log file path or `stdin` stream (mutually exclusive) |
+| `--once` / `--follow` | Single-pass offline replay (default) vs. live stream tailing |
+| `--follow-timeout <sec>` | Idle tail timeout in seconds while following |
+| `--max-follow-seconds <sec>` | Overall wall-clock bound in seconds while following |
+| `--cp-model-proto <path>` | Read-only `CpModelProto` JSON or `.pbtxt` artifact |
+| `--cp-solver-response <path>` | Read-only `CpSolverResponse` JSON or `.pbtxt` artifact |
+| `--telemetry-jsonl <path>` | Passive Tier 2/3 JSONL telemetry stream (forwarded to `wythe-plugin-solver-telemetry` when installed) |
+| `--kit <path>` / `--stage-map <path>` | Declarative Solver Kit JSON stage blueprint |
+| `--otel-trace <path>` | Passive OTLP JSON, Jaeger JSON, or span JSONL trace file |
+| `--trace-id <id>` | Correlate only spans matching this OTel `trace_id` |
+| `--run-id <id>` | Correlate only spans matching `wythe.run_id` / `solver.run_id` / `run_id` |
+| `--jaeger-url <jaeger-base-url>` | Validated `http(s)` Jaeger UI base URL (or `WYTHE_JAEGER_URL`) |
+| `--allow-external-artifacts` | Allow regular non-symlink companion files outside the repository root |
+| `--timeline-id <id>` | Explicit chronicle timeline identifier |
+| `--phase-index <n>` | Explicit active phase index (`0..N`) |
+| `--session-id <id>` | Browser viewport session ID for multi-tab scoping |
+| `--publish-viewport` | Publish `ViewportCommand` and `ChronicleFrame[]` over SSE |
+| `--server-url <wythe-server-url>` | Running Wythe server base URL (or `WYTHE_SERVER_URL`) |
+| `--allow-remote-viewport` | Allow `--server-url` / `WYTHE_SERVER_URL` to target a non-loopback/non-private host |
+| `--json` | Emit serialized chronicle JSON instead of human summary |
+| `--disable-plugin`, `--allow-local-plugins`, `--plugin` | Core Wythe plugin trust/enable flags parsed before subcommand dispatch |
 
 ## Epistemic & Security Boundary
 
