@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from wythe_plugin_solver_telemetry.ortools_hooks import (
     ParsedTelemetryBundle,
+    SolutionTelemetrySnapshot,
     parse_telemetry_jsonl_lines,
     read_safe_telemetry_jsonl,
 )
@@ -18,6 +19,7 @@ from wythe_plugin_solver_telemetry.trajectory import build_solver_interior_telem
 __all__ = [
     "WYTHE_PLUGIN",
     "ParsedTelemetryBundle",
+    "SolutionTelemetrySnapshot",
     "SolverTelemetryPlugin",
     "build_solver_interior_telemetry",
     "handle_mcp_solver_telemetry",

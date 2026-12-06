@@ -1596,13 +1596,45 @@ class SolverTrajectoryKeyframe(StrictSchema):
     basin_v: float = Field(default=0.0, ge=-1.0, le=1.0)
     energy_level: float = Field(default=0.5, ge=0.0, le=1.0)
     caption: str = Field(default="", max_length=320)
+    source_line: int | None = Field(default=None, ge=1, le=10_000_000)
+    source_label: str | None = Field(default=None, max_length=200)
+    changed_choices: list[str] = Field(default_factory=list, max_length=24)
+    forced_ripples: list[str] = Field(default_factory=list, max_length=24)
+    bricks: list[SolverBrickEnergySample] = Field(default_factory=list, max_length=32)
+    frustration_transfers: list[SolverFrustrationTransfer] = Field(
+        default_factory=list, max_length=24
+    )
 
-    @field_validator("recorded_clock_label", "worker", "caption", mode="before")
+    @field_validator("recorded_clock_label", "worker", "caption", "source_label", mode="before")
     @classmethod
     def _clean_kf_text(cls, value: Any, info: Any) -> Any:
-        if not isinstance(value, str):
+        if value is None or not isinstance(value, str):
             return value
         return sanitize_viewport_plain_text(value, field_name=str(info.field_name))
+
+    @field_validator("source_line", mode="before")
+    @classmethod
+    def _reject_bool_source_line(cls, value: Any) -> Any:
+        if value is True or value is False:
+            raise ValueError("`source_line` must be an integer, not boolean.")
+        return value
+
+    @field_validator("changed_choices", "forced_ripples", mode="before")
+    @classmethod
+    def _clean_choice_lists(cls, value: Any, info: Any) -> Any:
+        if not isinstance(value, list):
+            return value
+        fname = str(info.field_name)
+        cleaned_items: list[Any] = []
+        for item in value:
+            if not isinstance(item, str):
+                cleaned_items.append(item)
+                continue
+            sanitized = sanitize_viewport_plain_text(item, field_name=fname)
+            if len(sanitized) > 160:
+                raise ValueError(f"`{fname}` entry exceeds 160 characters.")
+            cleaned_items.append(sanitized)
+        return cleaned_items
 
 
 class SolverInteriorTelemetry(StrictSchema):

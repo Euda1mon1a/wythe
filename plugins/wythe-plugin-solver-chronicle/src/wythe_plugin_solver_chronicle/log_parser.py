@@ -458,6 +458,15 @@ class IncrementalSolverLogParser:
     def __init__(self) -> None:
         self._line_count = 0
         self._telemetry_count = 0
+        self._telemetry_events: list[dict[str, Any]] = []
+        self._jsonl_incumbents: list[IncumbentStep] = []
+        self._jsonl_bound_history: list[tuple[float, float]] = []
+        self._jsonl_latest_bound: float | None = None
+        self._jsonl_lns_zero_workers: list[str] = []
+        self._jsonl_max_walltime = 0.0
+        self._jsonl_last_incumbent_walltime: float | None = None
+        self._jsonl_explicit_stall = False
+        self._any_log_incumbents = False
         self._completed_runs: list[SolverRunSummary] = []
         self._run_index = 0
         self._in_run = False
@@ -514,18 +523,38 @@ class IncrementalSolverLogParser:
         self._run_branches: int | None = None
         self._run_walltime: float | None = None
         self._assumptions: list[int] = []
-        self._telemetry_events: list[dict[str, Any]] = []
 
     def _flush_current_run(self) -> None:
         if not self._in_run and self._run_status is None and not self._model_name:
             return
         idx = max(1, self._run_index)
+        use_jsonl_inc = (
+            not self._incumbents
+            and not self._any_log_incumbents
+            and idx == 1
+            and not any(r.run_index != 1 for r in self._completed_runs)
+        )
+        run_incumbents = (
+            tuple(self._incumbents)
+            if self._incumbents
+            else (tuple(self._jsonl_incumbents) if use_jsonl_inc else ())
+        )
+        eff_bnd = (
+            self._run_bound
+            if self._run_bound is not None
+            else (
+                self._latest_bound
+                if self._latest_bound is not None
+                else (self._jsonl_latest_bound if use_jsonl_inc else None)
+            )
+        )
+        run_max_wt = max(self._max_walltime, self._jsonl_max_walltime) if idx == 1 else self._max_walltime
         summary = SolverRunSummary(
             run_index=idx,
             model_name=self._model_name,
             status=self._run_status,
             objective=self._run_obj,
-            best_bound=self._run_bound if self._run_bound is not None else self._latest_bound,
+            best_bound=eff_bnd,
             booleans=self._run_bools,
             conflicts=self._run_conflicts,
             branches=self._run_branches,
@@ -533,12 +562,12 @@ class IncrementalSolverLogParser:
             closed_by_presolve=self._run_closed_by_presolve,
             root_lp_infeasible=self._run_root_lp_infeasible,
             optimization_direction=self._optimization_direction,
-            incumbents=tuple(self._incumbents),
+            incumbents=run_incumbents,
             bound_updates=tuple(self._bound_updates),
             response_summary_complete=self._summary_complete,
             workers_configured=self._workers,
             portfolio_subsolvers=tuple(self._subsolvers),
-            max_observed_walltime=self._max_walltime,
+            max_observed_walltime=run_max_wt,
         )
         if self._completed_runs and self._completed_runs[-1].run_index == idx:
             self._completed_runs[-1] = summary
@@ -813,6 +842,7 @@ class IncrementalSolverLogParser:
                     )
                 )
             if obj is not None:
+                self._any_log_incumbents = True
                 self._last_incumbent_walltime = wt
                 self._incumbents.append(
                     IncumbentStep(
@@ -936,38 +966,66 @@ class IncrementalSolverLogParser:
             self._telemetry_events.append(obj)
         ev_type = str(obj.get("event") or "incumbent").lower()
         wt_raw = obj.get("wall_time") if "wall_time" in obj else obj.get("walltime")
-        wt = float(wt_raw) if isinstance(wt_raw, (int, float)) and not isinstance(wt_raw, bool) else self._max_walltime
-        self._max_walltime = max(self._max_walltime, wt)
+        base_wt = max(self._max_walltime, self._jsonl_max_walltime)
+        wt = (
+            float(wt_raw)
+            if isinstance(wt_raw, (int, float)) and not isinstance(wt_raw, bool)
+            else base_wt
+        )
+        self._jsonl_max_walltime = max(self._jsonl_max_walltime, wt)
 
         bnd_raw = obj.get("best_bound") if "best_bound" in obj else obj.get("best_objective_bound")
-        bnd = float(bnd_raw) if isinstance(bnd_raw, (int, float)) and not isinstance(bnd_raw, bool) else self._latest_bound
+        fallback_bnd = (
+            self._jsonl_latest_bound if self._jsonl_latest_bound is not None else self._latest_bound
+        )
+        bnd = (
+            float(bnd_raw)
+            if isinstance(bnd_raw, (int, float)) and not isinstance(bnd_raw, bool)
+            else fallback_bnd
+        )
         if bnd is not None:
-            self._latest_bound = bnd
-            self._bound_history.append((wt, bnd))
+            self._jsonl_latest_bound = bnd
+            self._jsonl_bound_history.append((wt, bnd))
 
         worker = str(obj.get("worker") or "callback").strip() or "callback"
         lns_acc = obj.get("lns_accepted")
         lns_tot = obj.get("lns_trials")
         if (
             isinstance(lns_acc, int)
+            and not isinstance(lns_acc, bool)
             and lns_acc == 0
             and isinstance(lns_tot, int)
+            and not isinstance(lns_tot, bool)
             and lns_tot >= 5
             and "lns" in worker.lower()
-            and worker not in self._lns_zero_workers
+            and worker not in self._jsonl_lns_zero_workers
         ):
-            self._lns_zero_workers.append(worker)
+            self._jsonl_lns_zero_workers.append(worker)
 
         if ev_type == "stall":
-            self._explicit_stall = True
+            self._jsonl_explicit_stall = True
             return
 
         obj_raw = obj.get("objective") if "objective" in obj else obj.get("objective_value")
         if isinstance(obj_raw, (int, float)) and not isinstance(obj_raw, bool):
-            self._search_started = True
-            self._last_incumbent_walltime = wt
-            step_idx = int(obj["step"]) if isinstance(obj.get("step"), int) and not isinstance(obj.get("step"), bool) else len(self._incumbents) + 1
-            self._incumbents.append(
+            self._jsonl_last_incumbent_walltime = wt
+            raw_step = (
+                obj.get("solution_index")
+                if "solution_index" in obj
+                else (obj.get("step_index") if "step_index" in obj else obj.get("step"))
+            )
+            step_idx = (
+                int(raw_step)
+                if isinstance(raw_step, int) and not isinstance(raw_step, bool) and raw_step >= 1
+                else len(self._jsonl_incumbents) + 1
+            )
+            raw_lno = obj.get("line_no")
+            lno = (
+                int(raw_lno)
+                if isinstance(raw_lno, int) and not isinstance(raw_lno, bool) and raw_lno >= 1
+                else None
+            )
+            self._jsonl_incumbents.append(
                 IncumbentStep(
                     step_index=step_idx,
                     wall_time=wt,
@@ -975,8 +1033,9 @@ class IncrementalSolverLogParser:
                     best_bound=bnd,
                     worker=worker,
                     source="telemetry_jsonl",
-                    lns_accepted=int(lns_acc) if isinstance(lns_acc, int) else None,
-                    lns_trials=int(lns_tot) if isinstance(lns_tot, int) else None,
+                    lns_accepted=int(lns_acc) if isinstance(lns_acc, int) and not isinstance(lns_acc, bool) else None,
+                    lns_trials=int(lns_tot) if isinstance(lns_tot, int) and not isinstance(lns_tot, bool) else None,
+                    line_no=lno,
                 )
             )
 
@@ -1025,6 +1084,39 @@ class IncrementalSolverLogParser:
             and (self._run_conflicts == 0)
             and (self._run_branches in (0, None))
         )
+        use_jsonl_inc = (
+            not self._incumbents
+            and not self._any_log_incumbents
+            and bool(self._jsonl_incumbents)
+        )
+        eff_incumbents = (
+            tuple(self._incumbents)
+            if self._incumbents
+            else (tuple(self._jsonl_incumbents) if use_jsonl_inc else ())
+        )
+        eff_bound_history = (
+            tuple(self._bound_history)
+            if self._bound_history
+            else tuple(self._jsonl_bound_history)
+        )
+        eff_lns_zero = tuple(
+            dict.fromkeys([*self._lns_zero_workers, *self._jsonl_lns_zero_workers])
+        )
+        eff_max_wt = max(self._max_walltime, self._jsonl_max_walltime)
+        eff_last_inc_wt = (
+            self._last_incumbent_walltime
+            if self._last_incumbent_walltime is not None
+            else (self._jsonl_last_incumbent_walltime if use_jsonl_inc else None)
+        )
+        eff_final_bnd = (
+            self._run_bound
+            if self._run_bound is not None
+            else (
+                self._latest_bound
+                if self._latest_bound is not None
+                else self._jsonl_latest_bound
+            )
+        )
         return ParsedSolverSession(
             line_count=self._line_count,
             telemetry_event_count=self._telemetry_count,
@@ -1044,28 +1136,28 @@ class IncrementalSolverLogParser:
             closed_by_presolve=self._closed_by_presolve,
             presolve_contradictions=tuple(self._presolve_contradictions),
             implicated_symbols=tuple(self._implicated_symbols),
-            search_started=self._search_started,
+            search_started=self._search_started or use_jsonl_inc,
             workers_configured=self._workers,
             portfolio_subsolvers=tuple(self._subsolvers),
             root_lp_infeasible=root_lp_inf,
-            incumbents=tuple(self._incumbents),
+            incumbents=eff_incumbents,
             bound_updates=tuple(self._bound_updates),
-            best_bound_history=tuple(self._bound_history),
+            best_bound_history=eff_bound_history,
             optimization_direction=self._optimization_direction,
             has_complete_response_summary=self._summary_complete,
             validation_errors=tuple(self._validation_errors),
             coefficient_ranges=tuple(self._coeff_ranges),
-            lns_zero_acceptance_workers=tuple(self._lns_zero_workers),
-            max_observed_walltime=self._max_walltime,
-            last_incumbent_walltime=self._last_incumbent_walltime,
-            explicit_stall_reported=self._explicit_stall,
+            lns_zero_acceptance_workers=eff_lns_zero,
+            max_observed_walltime=eff_max_wt,
+            last_incumbent_walltime=eff_last_inc_wt,
+            explicit_stall_reported=self._explicit_stall or self._jsonl_explicit_stall,
             final_status=final_status,
             final_objective=self._run_obj,
-            final_best_bound=self._run_bound if self._run_bound is not None else self._latest_bound,
+            final_best_bound=eff_final_bnd,
             final_booleans=self._run_bools,
             final_conflicts=self._run_conflicts,
             final_branches=self._run_branches,
-            final_walltime=self._run_walltime if self._run_walltime is not None else (self._max_walltime or None),
+            final_walltime=self._run_walltime if self._run_walltime is not None else (eff_max_wt or None),
             sufficient_assumptions=tuple(self._assumptions),
             telemetry_events=tuple(self._telemetry_events),
         )

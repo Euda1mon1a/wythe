@@ -171,10 +171,15 @@ def run_watch_solver_cli(argv: list[str]) -> int:
                 for rl in resp.solve_log.splitlines():
                     kit_tracker.ingest_line(rl)
 
+        tel_lines: list[str] = []
         if ns.telemetry_jsonl:
-            tel_text = read_safe_companion_text(ns.telemetry_jsonl, repo_root=repo_root, allow_external=allow_ext)
-            for tline in tel_text.splitlines():
-                inc_parser.feed_telemetry_jsonl_line(tline)
+            tel_text = read_safe_companion_text(
+                ns.telemetry_jsonl, repo_root=repo_root, allow_external=allow_ext
+            )
+            tel_lines = tel_text.splitlines()
+            if ns.follow:
+                for tline in tel_lines:
+                    inc_parser.feed_telemetry_jsonl_line(tline)
 
         def _feed_raw_line(raw_l: str) -> None:
             inc_parser.feed_line(raw_l)
@@ -423,6 +428,10 @@ def run_watch_solver_cli(argv: list[str]) -> int:
                         rem = fh.readline()
                         if rem:
                             _feed_raw_line(rem)
+
+        if tel_lines and not ns.follow:
+            for tline in tel_lines:
+                inc_parser.feed_telemetry_jsonl_line(tline)
 
         final_snap = inc_parser.snapshot()
         has_runtime = bool(
