@@ -7,6 +7,7 @@ All diagnostics set `automated_security_audit=False` (`SECURITY.md`).
 from __future__ import annotations
 
 import json
+import math
 import os
 import stat
 from collections.abc import Iterable
@@ -21,6 +22,9 @@ from app.schemas.atlas import (
 )
 
 MAX_TELEMETRY_BYTES: Final[int] = 16 * 1024 * 1024
+_SNAPSHOT_EVENT_NAMES: Final[frozenset[str]] = frozenset(
+    {"incumbent", "incumbent_snapshot", "solution_snapshot"}
+)
 
 
 @dataclass(frozen=True)
@@ -29,6 +33,21 @@ class ConflictRateSample:
     conflicts_hz: float
     branches_hz: float = 0.0
     worker: str = "portfolio"
+
+
+@dataclass(frozen=True)
+class SolutionTelemetrySnapshot:
+    solution_index: int | None = None
+    wall_time: float = 0.0
+    objective: float | None = None
+    best_bound: float | None = None
+    worker: str = "portfolio"
+    line_no: int | None = None
+    changed_choices: tuple[str, ...] = ()
+    forced_ripples: tuple[str, ...] = ()
+    bricks: tuple[SolverBrickEnergySample, ...] = ()
+    frustration_transfers: tuple[SolverFrustrationTransfer, ...] = ()
+    has_transfers_field: bool = False
 
 
 @dataclass(frozen=True)
@@ -41,6 +60,7 @@ class ParsedTelemetryBundle:
     conflict_samples: list[ConflictRateSample] = field(default_factory=list)
     worker_lns_stats: dict[str, tuple[int, int]] = field(default_factory=dict)
     soft_slack_detected: bool = False
+    solution_snapshots: tuple[SolutionTelemetrySnapshot, ...] = ()
 
 
 def _clamp_unit(val: float) -> float:
@@ -86,6 +106,119 @@ def read_safe_telemetry_jsonl(
         raise
 
 
+def _safe_finite_float(val: Any) -> float | None:
+    if isinstance(val, (int, float)) and not isinstance(val, bool):
+        fval = float(val)
+        if math.isfinite(fval):
+            return fval
+    return None
+
+
+def _safe_pos_int(val: Any) -> int | None:
+    if isinstance(val, int) and not isinstance(val, bool) and val >= 1:
+        return int(val)
+    return None
+
+
+def _parse_plain_text_list(
+    raw_items: Any,
+    *,
+    field_name: str,
+    max_items: int = 24,
+    max_len: int = 160,
+) -> tuple[str, ...]:
+    if not isinstance(raw_items, list):
+        return ()
+    out: list[str] = []
+    for item in raw_items[:max_items]:
+        if item is None:
+            continue
+        cleaned = sanitize_viewport_plain_text(str(item), field_name=field_name)[:max_len].strip()
+        if cleaned:
+            out.append(cleaned)
+    return tuple(out)
+
+
+def _parse_brick_samples(
+    raw_bricks: Any,
+    *,
+    max_items: int = 64,
+) -> tuple[list[SolverBrickEnergySample], bool, bool]:
+    if not isinstance(raw_bricks, list):
+        return [], False, False
+    parsed: list[SolverBrickEnergySample] = []
+    saw_cpp = False
+    saw_slack = False
+    for b_item in raw_bricks[:max_items]:
+        if not isinstance(b_item, dict):
+            continue
+        bid = str(b_item.get("brick_id") or b_item.get("id") or "").strip()[:120]
+        if not bid:
+            continue
+        lbl = sanitize_viewport_plain_text(str(b_item.get("label") or bid), field_name="label")[:140] or bid
+        en = _safe_finite_float(b_item.get("energy")) or 0.0
+        de = _safe_finite_float(b_item.get("delta_energy")) or 0.0
+        slack = max(0.0, _safe_finite_float(b_item.get("soft_slack_violation")) or 0.0)
+        if slack > 0:
+            saw_slack = True
+        ms_raw = _safe_finite_float(b_item.get("macro_spin"))
+        if ms_raw is not None:
+            saw_cpp = True
+            ms = _clamp_unit(ms_raw)
+        else:
+            ms = _clamp_unit(0.0 if en == 0 else (-1.0 if de > 0 else 1.0))
+        nh_raw = _safe_finite_float(b_item.get("normalized_heat"))
+        heat = _clamp_01(nh_raw if nh_raw is not None else min(1.0, (abs(en) + slack) / 100.0))
+        raw_nid = b_item.get("node_id")
+        node_id = str(raw_nid).strip()[:200] if isinstance(raw_nid, str) and raw_nid.strip() else None
+        parsed.append(
+            SolverBrickEnergySample(
+                brick_id=bid,
+                label=lbl,
+                node_id=node_id,
+                energy=en,
+                normalized_heat=heat,
+                delta_energy=de,
+                macro_spin=ms,
+                soft_slack_violation=slack,
+            )
+        )
+    return parsed, saw_cpp, saw_slack
+
+
+def _parse_transfer_items(
+    raw_xfers: Any,
+    *,
+    max_items: int = 48,
+) -> list[SolverFrustrationTransfer]:
+    if not isinstance(raw_xfers, list):
+        return []
+    out: list[SolverFrustrationTransfer] = []
+    for xf in raw_xfers[:max_items]:
+        if not isinstance(xf, dict):
+            continue
+        src_b = str(xf.get("from_brick_id") or xf.get("from_brick") or "").strip()[:120]
+        dst_b = str(xf.get("to_brick_id") or xf.get("to_brick") or "").strip()[:120]
+        if not src_b or not dst_b or src_b == dst_b:
+            continue
+        mag = abs(_safe_finite_float(xf.get("magnitude")) or 1.0)
+        d_from = _safe_finite_float(xf.get("delta_from")) if "delta_from" in xf else -mag
+        d_to = _safe_finite_float(xf.get("delta_to")) if "delta_to" in xf else mag
+        if d_from is None or d_to is None or d_from > 0.0 or d_to < 0.0:
+            continue
+        cw = _safe_finite_float(xf.get("coupling_weight"))
+        out.append(
+            SolverFrustrationTransfer(
+                from_brick_id=src_b,
+                to_brick_id=dst_b,
+                delta_from=d_from,
+                delta_to=d_to,
+                coupling_weight=max(0.0, min(1e6, cw if cw is not None else 1.0)),
+            )
+        )
+    return out
+
+
 def parse_telemetry_jsonl_lines(
     lines: Iterable[str | dict[str, Any]],
 ) -> ParsedTelemetryBundle:
@@ -95,6 +228,7 @@ def parse_telemetry_jsonl_lines(
     transfers: list[SolverFrustrationTransfer] = []
     conflicts: list[ConflictRateSample] = []
     lns_stats: dict[str, tuple[int, int]] = {}
+    snapshots: list[SolutionTelemetrySnapshot] = []
     has_py = False
     has_cpp = False
     soft_slack_detected = False
@@ -119,24 +253,24 @@ def parse_telemetry_jsonl_lines(
         tier_tag = str(obj.get("telemetry_tier") or obj.get("tier") or "").lower()
         worker = sanitize_viewport_plain_text(str(obj.get("worker") or "portfolio"), field_name="worker") or "portfolio"
         wt_raw = obj.get("wall_time") if "wall_time" in obj else obj.get("walltime")
-        wt = float(wt_raw) if isinstance(wt_raw, (int, float)) and not isinstance(wt_raw, bool) else 0.0
+        wt = max(0.0, _safe_finite_float(wt_raw) or 0.0)
 
         lns_acc = obj.get("lns_accepted")
         lns_tot = obj.get("lns_trials")
-        if isinstance(lns_acc, int) and isinstance(lns_tot, int) and lns_acc >= 0 and lns_tot >= 0:
+        if isinstance(lns_acc, int) and not isinstance(lns_acc, bool) and isinstance(lns_tot, int) and not isinstance(lns_tot, bool) and lns_acc >= 0 and lns_tot >= 0:
             has_py = True
             prev_a, prev_t = lns_stats.get(worker, (0, 0))
             lns_stats[worker] = (max(prev_a, lns_acc), max(prev_t, lns_tot))
 
-        hz_raw = obj.get("conflicts_hz")
-        if isinstance(hz_raw, (int, float)) and not isinstance(hz_raw, bool) and hz_raw >= 0:
+        hz_raw = _safe_finite_float(obj.get("conflicts_hz"))
+        if hz_raw is not None and hz_raw >= 0:
             has_cpp = True
-            br_hz = obj.get("branches_hz")
+            br_hz = _safe_finite_float(obj.get("branches_hz"))
             conflicts.append(
                 ConflictRateSample(
-                    wall_time=max(0.0, wt),
-                    conflicts_hz=float(hz_raw),
-                    branches_hz=float(br_hz) if isinstance(br_hz, (int, float)) and not isinstance(br_hz, bool) else 0.0,
+                    wall_time=wt,
+                    conflicts_hz=hz_raw,
+                    branches_hz=br_hz if br_hz is not None else 0.0,
                     worker=worker,
                 )
             )
@@ -145,50 +279,27 @@ def parse_telemetry_jsonl_lines(
             has_py = True
             soft_slack_detected = True
 
-        raw_bricks = obj.get("bricks") or obj.get("brick_energies")
-        if isinstance(raw_bricks, list):
+        parsed_bricks, brick_cpp, brick_slack = _parse_brick_samples(
+            obj.get("bricks") or obj.get("brick_energies")
+        )
+        if parsed_bricks:
             has_py = True
-            for b_item in raw_bricks[:64]:
-                if not isinstance(b_item, dict):
-                    continue
-                bid = str(b_item.get("brick_id") or b_item.get("id") or "").strip()[:120]
-                if not bid:
-                    continue
-                lbl = sanitize_viewport_plain_text(str(b_item.get("label") or bid), field_name="label")[:140] or bid
-                en = float(b_item.get("energy") or 0.0)
-                de = float(b_item.get("delta_energy") or 0.0)
-                slack = max(0.0, float(b_item.get("soft_slack_violation") or 0.0))
-                if slack > 0:
-                    soft_slack_detected = True
-                ms_raw = b_item.get("macro_spin")
-                if isinstance(ms_raw, (int, float)) and not isinstance(ms_raw, bool):
-                    has_cpp = True
-                    ms = _clamp_unit(float(ms_raw))
-                else:
-                    ms = _clamp_unit(0.0 if en == 0 else (-1.0 if de > 0 else 1.0))
-                heat = _clamp_01(float(b_item.get("normalized_heat") if "normalized_heat" in b_item else min(1.0, (abs(en) + slack) / 100.0)))
-                bricks[bid] = SolverBrickEnergySample(
-                    brick_id=bid,
-                    label=lbl,
-                    node_id=str(b_item["node_id"])[:200] if isinstance(b_item.get("node_id"), str) else None,
-                    energy=en,
-                    normalized_heat=heat,
-                    delta_energy=de,
-                    macro_spin=ms,
-                    soft_slack_violation=slack,
-                )
+            has_cpp = has_cpp or brick_cpp
+            soft_slack_detected = soft_slack_detected or brick_slack
+            for b_sample in parsed_bricks:
+                bricks[b_sample.brick_id] = b_sample
 
         raw_spins = obj.get("macro_spins")
         if isinstance(raw_spins, dict):
             has_cpp = True
             for bid_raw, spin_val in list(raw_spins.items())[:64]:
-                if not isinstance(spin_val, (int, float)) or isinstance(spin_val, bool):
+                spin_f = _safe_finite_float(spin_val)
+                if spin_f is None:
                     continue
                 bid = str(bid_raw)[:120]
-                spin = _clamp_unit(float(spin_val))
+                spin = _clamp_unit(spin_f)
                 if bid in bricks:
-                    prev = bricks[bid]
-                    bricks[bid] = prev.model_copy(update={"macro_spin": spin})
+                    bricks[bid] = bricks[bid].model_copy(update={"macro_spin": spin})
                 else:
                     bricks[bid] = SolverBrickEnergySample(
                         brick_id=bid,
@@ -202,27 +313,44 @@ def parse_telemetry_jsonl_lines(
         raw_xfers = obj.get("frustration_transfers") or (
             [obj] if ev == "frustration_transfer" else []
         )
-        if isinstance(raw_xfers, list):
-            for xf in raw_xfers[:48]:
-                if not isinstance(xf, dict):
-                    continue
-                src_b = str(xf.get("from_brick_id") or xf.get("from_brick") or "").strip()[:120]
-                dst_b = str(xf.get("to_brick_id") or xf.get("to_brick") or "").strip()[:120]
-                if not src_b or not dst_b or src_b == dst_b:
-                    continue
-                d_from = float(xf.get("delta_from") if "delta_from" in xf else -abs(float(xf.get("magnitude") or 1.0)))
-                d_to = float(xf.get("delta_to") if "delta_to" in xf else abs(float(xf.get("magnitude") or 1.0)))
-                if d_from <= 0.0 and d_to >= 0.0:
-                    has_py = True
-                    transfers.append(
-                        SolverFrustrationTransfer(
-                            from_brick_id=src_b,
-                            to_brick_id=dst_b,
-                            delta_from=d_from,
-                            delta_to=d_to,
-                            coupling_weight=max(0.0, min(1e6, float(xf.get("coupling_weight") or 1.0))),
-                        )
-                    )
+        parsed_xfers = _parse_transfer_items(raw_xfers)
+        if parsed_xfers:
+            has_py = True
+            transfers.extend(parsed_xfers)
+
+        if ev in _SNAPSHOT_EVENT_NAMES:
+            has_py = True
+            sol_idx = (
+                _safe_pos_int(obj.get("solution_index"))
+                or _safe_pos_int(obj.get("step_index"))
+                or _safe_pos_int(obj.get("step"))
+            )
+            obj_val = _safe_finite_float(
+                obj.get("objective") if "objective" in obj else obj.get("objective_value")
+            )
+            bnd_val = _safe_finite_float(
+                obj.get("best_bound") if "best_bound" in obj else obj.get("best_objective_bound")
+            )
+            lno = _safe_pos_int(obj.get("line_no"))
+            snapshots.append(
+                SolutionTelemetrySnapshot(
+                    solution_index=sol_idx,
+                    wall_time=wt,
+                    objective=obj_val,
+                    best_bound=bnd_val,
+                    worker=worker[:80],
+                    line_no=lno,
+                    changed_choices=_parse_plain_text_list(
+                        obj.get("changed_choices"), field_name="changed_choices"
+                    ),
+                    forced_ripples=_parse_plain_text_list(
+                        obj.get("forced_ripples"), field_name="forced_ripples"
+                    ),
+                    bricks=tuple(parsed_bricks[:32]),
+                    frustration_transfers=tuple(parsed_xfers[:24]),
+                    has_transfers_field=("frustration_transfers" in obj),
+                )
+            )
 
         if "cpp" in tier_tag:
             has_cpp = True
@@ -240,4 +368,5 @@ def parse_telemetry_jsonl_lines(
         conflict_samples=conflicts,
         worker_lns_stats=lns_stats,
         soft_slack_detected=soft_slack_detected,
+        solution_snapshots=tuple(snapshots),
     )

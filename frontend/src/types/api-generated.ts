@@ -4155,6 +4155,18 @@ export interface components {
              * @default
              */
             caption: string;
+            /** Source Line */
+            source_line?: number | null;
+            /** Source Label */
+            source_label?: string | null;
+            /** Changed Choices */
+            changed_choices?: string[];
+            /** Forced Ripples */
+            forced_ripples?: string[];
+            /** Bricks */
+            bricks?: components["schemas"]["SolverBrickEnergySample"][];
+            /** Frustration Transfers */
+            frustration_transfers?: components["schemas"]["SolverFrustrationTransfer"][];
         };
         /** SolverWorkerSample */
         SolverWorkerSample: {

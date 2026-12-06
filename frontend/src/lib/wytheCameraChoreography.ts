@@ -18,6 +18,7 @@ import type {
   ZWytheSliceChoice,
 } from '@/api/atlas';
 import type { SceneLayoutMode, SceneLens } from '@/lib/wytheSceneLenses';
+import { computeInteriorKeyframeState } from './solverInterior3D';
 
 export interface SemanticFramingBeamEndpoint {
   id: string;
@@ -351,6 +352,175 @@ export function solveSemanticCameraFraming(
     occlusionScore: Math.max(0, Number((bestScore - (bestScore % 0.02)).toFixed(3))),
     clearedSlabs: bestClearedSlabs,
     clearedNeighborColumns: bestClearedCols,
+  };
+}
+
+export interface SolverInteriorCameraFramingInput {
+  anchorCenter: readonly [number, number, number];
+  telemetry: SolverInteriorTelemetry;
+  stepIndex?: number;
+  fovDeg?: number;
+  aspect?: number;
+  viewportRightInsetRatio?: number;
+  viewportBottomInsetRatio?: number;
+  viewportTopInsetRatio?: number;
+}
+
+export interface SolverInteriorCameraFramingResult {
+  cameraPosition: [number, number, number];
+  cameraTarget: [number, number, number];
+  boundingCenter: [number, number, number];
+  boundingRadius: number;
+  distance: number;
+  maxAbsNdc: number;
+  projectedNdcBounds: {
+    minX: number;
+    maxX: number;
+    minY: number;
+    maxY: number;
+  };
+}
+
+export function solveSolverInteriorCameraFraming(
+  input: SolverInteriorCameraFramingInput,
+): SolverInteriorCameraFramingResult {
+  const {
+    anchorCenter,
+    telemetry,
+    stepIndex = 0,
+    fovDeg = 46,
+    aspect = 1.6,
+    viewportRightInsetRatio = 0,
+    viewportBottomInsetRatio = 0,
+    viewportTopInsetRatio = 0,
+  } = input;
+  const computed = computeInteriorKeyframeState(telemetry, stepIndex, anchorCenter);
+  const [ax, ay, az] = anchorCenter;
+  const minY = Math.min(ay - 0.5, computed.minBoundElevationY - 1.8);
+  const maxY = Math.max(ay + 7.5, computed.maxBoundElevationY + 2.2, computed.bestPosition3D[1] + 2.4);
+
+  const boundPoints: THREE.Vector3[] = [new THREE.Vector3(ax, ay, az)];
+  for (let i = 0; i < 8; i += 1) {
+    const a = (i / 8) * Math.PI * 2;
+    boundPoints.push(
+      new THREE.Vector3(ax + Math.cos(a) * 14.5, ay + 1.8, az + Math.sin(a) * 14.5),
+      new THREE.Vector3(ax + Math.cos(a) * 14.5, ay + 4.8, az + Math.sin(a) * 14.5),
+    );
+  }
+  for (const sx of [-9.6, 9.6]) {
+    for (const sz of [-9.6, 9.6]) {
+      boundPoints.push(
+        new THREE.Vector3(ax + sx, minY, az + sz),
+        new THREE.Vector3(ax + sx, maxY, az + sz),
+      );
+    }
+  }
+  for (const lbl of computed.labels) {
+    boundPoints.push(
+      new THREE.Vector3(lbl.position[0] - 4.8, lbl.position[1] - 1.1, lbl.position[2] - 4.8),
+      new THREE.Vector3(lbl.position[0] + 4.8, lbl.position[1] + 1.6, lbl.position[2] + 4.8),
+    );
+  }
+
+  const rawBox = new THREE.Box3();
+  for (const p of boundPoints) rawBox.expandByPoint(p);
+  const centerVec = rawBox.getCenter(new THREE.Vector3());
+  const paddedBox = rawBox.clone().expandByScalar(1.4);
+  const sphere = paddedBox.getBoundingSphere(new THREE.Sphere());
+  const boundingRadius = Math.max(14.5, sphere.radius);
+
+  const safeAspect = Math.max(0.25, aspect);
+  const halfVert = THREE.MathUtils.degToRad(fovDeg / 2);
+  const halfHoriz = Math.atan(Math.tan(halfVert) * safeAspect);
+  const minHalf = Math.max(0.12, Math.min(halfVert, halfHoriz));
+  let finalDistance = (boundingRadius / Math.sin(minHalf)) * 1.15;
+
+  const hasInset =
+    viewportRightInsetRatio > 0 || viewportBottomInsetRatio > 0 || viewportTopInsetRatio > 0;
+  const minSafeX = hasInset ? -0.92 : -0.78;
+  const maxSafeX = hasInset ? Math.max(-0.2, 1 - 2 * viewportRightInsetRatio - 0.04) : 0.78;
+  const minSafeY = hasInset ? Math.min(0.2, -1 + 2 * viewportBottomInsetRatio + 0.04) : -0.78;
+  const maxSafeY = hasInset ? Math.max(0.2, 1 - 2 * viewportTopInsetRatio - 0.04) : 0.78;
+  const ndcCenterX = (minSafeX + maxSafeX) * 0.5;
+  const ndcCenterY = (minSafeY + maxSafeY) * 0.5;
+  const halfSpanX = Math.max(0.15, (maxSafeX - minSafeX) * 0.5);
+  const halfSpanY = Math.max(0.15, (maxSafeY - minSafeY) * 0.5);
+
+  const azRad = THREE.MathUtils.degToRad(30);
+  const elRad = THREE.MathUtils.degToRad(22);
+  const dirVec = new THREE.Vector3(
+    Math.sin(azRad) * Math.cos(elRad),
+    Math.sin(elRad),
+    Math.cos(azRad) * Math.cos(elRad),
+  ).normalize();
+  const forwardVec = dirVec.clone().negate();
+  const rightVec = new THREE.Vector3().crossVectors(forwardVec, new THREE.Vector3(0, 1, 0)).normalize();
+  const upVec = new THREE.Vector3().crossVectors(rightVec, forwardVec).normalize();
+
+  const cornerPoints = [
+    new THREE.Vector3(paddedBox.min.x, paddedBox.min.y, paddedBox.min.z),
+    new THREE.Vector3(paddedBox.min.x, paddedBox.min.y, paddedBox.max.z),
+    new THREE.Vector3(paddedBox.min.x, paddedBox.max.y, paddedBox.min.z),
+    new THREE.Vector3(paddedBox.min.x, paddedBox.max.y, paddedBox.max.z),
+    new THREE.Vector3(paddedBox.max.x, paddedBox.min.y, paddedBox.min.z),
+    new THREE.Vector3(paddedBox.max.x, paddedBox.min.y, paddedBox.max.z),
+    new THREE.Vector3(paddedBox.max.x, paddedBox.max.y, paddedBox.min.z),
+    new THREE.Vector3(paddedBox.max.x, paddedBox.max.y, paddedBox.max.z),
+    ...boundPoints,
+  ];
+  const evaluateAtDist = (dist: number) => {
+    const h = dist * Math.tan(halfVert);
+    const w = h * safeAspect;
+    const targetVec = centerVec
+      .clone()
+      .addScaledVector(rightVec, -ndcCenterX * w)
+      .addScaledVector(upVec, -ndcCenterY * h);
+    const cam = new THREE.PerspectiveCamera(fovDeg, safeAspect, 0.1, 5000);
+    cam.position.copy(targetVec).addScaledVector(dirVec, dist);
+    cam.lookAt(targetVec);
+    cam.updateProjectionMatrix();
+    cam.updateMatrixWorld();
+    let maxNdc = 0;
+    let fitRatio = 0;
+    let minX = Infinity;
+    let maxX = -Infinity;
+    let minYProj = Infinity;
+    let maxYProj = -Infinity;
+    const proj = new THREE.Vector3();
+    for (const pt of cornerPoints) {
+      proj.copy(pt).project(cam);
+      minX = Math.min(minX, proj.x);
+      maxX = Math.max(maxX, proj.x);
+      minYProj = Math.min(minYProj, proj.y);
+      maxYProj = Math.max(maxYProj, proj.y);
+      maxNdc = Math.max(maxNdc, Math.abs(proj.x), Math.abs(proj.y));
+      fitRatio = Math.max(
+        fitRatio,
+        Math.abs(proj.x - ndcCenterX) / halfSpanX,
+        Math.abs(proj.y - ndcCenterY) / halfSpanY,
+      );
+    }
+    return { targetVec, camPos: cam.position.clone(), maxNdc, fitRatio, minX, maxX, minYProj, maxYProj };
+  };
+
+  let evalRes = evaluateAtDist(finalDistance);
+  if (evalRes.fitRatio > 1.0) {
+    finalDistance *= evalRes.fitRatio * 1.03;
+    evalRes = evaluateAtDist(finalDistance);
+  }
+  return {
+    cameraPosition: [evalRes.camPos.x, evalRes.camPos.y, evalRes.camPos.z],
+    cameraTarget: [evalRes.targetVec.x, evalRes.targetVec.y, evalRes.targetVec.z],
+    boundingCenter: [centerVec.x, centerVec.y, centerVec.z],
+    boundingRadius,
+    distance: finalDistance,
+    maxAbsNdc: Number(evalRes.maxNdc.toFixed(4)),
+    projectedNdcBounds: {
+      minX: Number(evalRes.minX.toFixed(4)),
+      maxX: Number(evalRes.maxX.toFixed(4)),
+      minY: Number(evalRes.minYProj.toFixed(4)),
+      maxY: Number(evalRes.maxYProj.toFixed(4)),
+    },
   };
 }
 export type HumanInputInterruptKind =
@@ -1203,6 +1373,8 @@ export function parseViewportPermalinkHash(
     'preset',
     'z',
     'zoom',
+    'interior',
+    'sstep',
     'chronicle',
     'phase',
     'tier',

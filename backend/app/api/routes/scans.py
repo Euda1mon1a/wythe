@@ -92,7 +92,7 @@ def inspect_target(
     target = get_target_by_slug(db, target_slug)
     if target is None:
         raise HTTPException(status_code=404, detail=f"Target '{target_slug}' not found")
-    return run_target_scan(db, target, strict_gate=strict, persist_snapshot=False)
+    return get_or_run_cached_scan(db, target, strict_gate=strict)
 
 
 @router.post("/{target_slug}", response_model=TruthAtlasReport)

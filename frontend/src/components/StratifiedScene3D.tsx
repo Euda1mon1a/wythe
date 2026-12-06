@@ -17,11 +17,15 @@ import type {
 import { copyTextToClipboard } from '@/lib/clipboard';
 import {
   computeInteriorKeyframeState,
+  computeSolverReplayDelayMs,
+  formatSolverMetric,
   renderSolverInteriorInGroup,
+  type SolverReplaySpeed,
 } from '@/lib/solverInterior3D';
 import {
   computeCameraTransition,
   solveSemanticCameraFraming,
+  solveSolverInteriorCameraFraming,
   type ChronicleTraceMeta,
   type HumanInputInterruptKind,
   type NormalizedTimelineItem,
@@ -94,6 +98,7 @@ interface StratifiedScene3DProps {
     focusNodeIds: string[];
     highlightEdgeIds: string[];
     caption: string;
+    allowWhenPaused?: boolean;
   } | null;
   agentFocusNodeIds?: ReadonlySet<string>;
   agentHighlightEdgeIds?: ReadonlySet<string>;
@@ -178,7 +183,7 @@ function disposeGroupContents(group: THREE.Group) {
   group.traverse((obj) => {
     if (obj instanceof THREE.InstancedMesh) obj.dispose();
     const meshOrLine = obj as THREE.Mesh | THREE.Line;
-    if (meshOrLine.geometry) {
+    if (meshOrLine.geometry && !(obj instanceof THREE.Sprite)) {
       seenGeos.add(meshOrLine.geometry);
     }
     const mat = meshOrLine.material;
@@ -343,6 +348,7 @@ export function StratifiedScene3D({
   onVisibleNodeIdsChange,
 }: StratifiedScene3DProps) {
   const activePalette = palette ?? WYTHE_PRESETS.stratified[polarity];
+  const isLight = polarity === 'light';
   const containerRef = useRef<HTMLDivElement>(null);
   const canvasRef = useRef<HTMLCanvasElement>(null);
   const [hoverTip, setHoverTip] = useState<HoverTip | null>(null);
@@ -370,6 +376,10 @@ export function StratifiedScene3D({
   const [copiedPermalink, setCopiedPermalink] = useState(false);
   const [showHudSubsteps, setShowHudSubsteps] = useState(false);
   const [interiorPlaying, setInteriorPlaying] = useState(false);
+  const [interiorSpeed, setInteriorSpeed] = useState<SolverReplaySpeed>(0.25);
+  const interiorPickablesRef = useRef<THREE.Object3D[]>([]);
+  const onStepSolverStepRef = useRef(onStepSolverStep);
+  const solverInteriorRef = useRef(solverInterior);
 
   const activeSolverTelemetry = useMemo(() => {
     if (agentTimelineItems.length === 0) return null;
@@ -384,23 +394,27 @@ export function StratifiedScene3D({
 
   useEffect(() => {
     if (!solverInterior || !interiorPlaying || !activeSolverTelemetry) return;
+    const kfs = activeSolverTelemetry.keyframes ?? [];
+    if (kfs.length <= 1) return;
     if (
       typeof window !== 'undefined' &&
       window.matchMedia('(prefers-reduced-motion: reduce)').matches
     ) {
       return;
     }
-    const id = window.setInterval(() => {
+    const delayMs = computeSolverReplayDelayMs(kfs, solverStep, interiorSpeed);
+    const id = window.setTimeout(() => {
       onStepSolverStep?.(1);
-    }, 1100);
-    return () => window.clearInterval(id);
-  }, [solverInterior, interiorPlaying, activeSolverTelemetry, onStepSolverStep]);
+    }, delayMs);
+    return () => window.clearTimeout(id);
+  }, [solverInterior, interiorPlaying, activeSolverTelemetry, solverStep, interiorSpeed, onStepSolverStep]);
   const cameraSweepRef = useRef<{
     startMs: number;
     fromPos: [number, number, number];
     fromTarget: [number, number, number];
     toPos: [number, number, number];
     toTarget: [number, number, number];
+    requiresFollow: boolean;
   } | null>(null);
 
   selectedNodeIdRef.current = selectedNodeId;
@@ -408,6 +422,8 @@ export function StratifiedScene3D({
   onToggleWorkingSetNodeRef.current = onToggleWorkingSetNode;
   onHumanInputYieldRef.current = onHumanInputYield;
   agentFollowModeRef.current = agentFollowMode;
+  onStepSolverStepRef.current = onStepSolverStep;
+  solverInteriorRef.current = solverInterior;
 
 
   const syncCameraTelemetry = useCallback(() => {
@@ -639,6 +655,16 @@ export function StratifiedScene3D({
       }|${compactVisible ? visibleNodeIdList.join(',') : ''}`,
     [nodes.length, layoutMode, compactVisible, flatten2D, temporalProj, visibleNodeIdList],
   );
+  const interiorAnchorCenter = useMemo<[number, number, number]>(() => {
+    const firstFocusedId = [...(agentFocusNodeIds ?? [])].find((id) => positions.has(id));
+    const basePos = firstFocusedId ? positions.get(firstFocusedId) : undefined;
+    const z2 = lifecycleProj?.wytheZ.get(2) ?? (basePos ? basePos[2] : 14);
+    return [
+      basePos ? basePos[0] : 0,
+      flatten2D ? 2.5 : basePos ? Math.max(4, basePos[1] + 5.0) : 10,
+      z2,
+    ];
+  }, [agentFocusNodeIds, positions, lifecycleProj, flatten2D]);
 
   const nodesById = useMemo(() => {
     const m = new Map<string, AtlasNode>();
@@ -800,11 +826,22 @@ export function StratifiedScene3D({
       return nodeBatchRef.current?.pick(raycaster, ev.clientX - rect.left, ev.clientY - rect.top) ?? null;
     };
 
+    const hitTestInterior = (ev: PointerEvent): THREE.Object3D | null => {
+      if (!solverInteriorRef.current || interiorPickablesRef.current.length === 0) return null;
+      const rect = canvas.getBoundingClientRect();
+      if (!rect.width || !rect.height) return null;
+      pointer.x = ((ev.clientX - rect.left) / rect.width) * 2 - 1;
+      pointer.y = -((ev.clientY - rect.top) / rect.height) * 2 + 1;
+      raycaster.setFromCamera(pointer, camera);
+      const hits = raycaster.intersectObjects(interiorPickablesRef.current, false);
+      return hits[0]?.object ?? null;
+    };
+
     const onMove = (ev: PointerEvent) => {
       const hit = hitTest(ev);
       if (!hit) {
         setHoverTip(null);
-        canvas.style.cursor = 'grab';
+        canvas.style.cursor = hitTestInterior(ev) ? 'pointer' : 'grab';
         return;
       }
       const rect = container.getBoundingClientRect();
@@ -852,6 +889,17 @@ export function StratifiedScene3D({
       if (Math.hypot(ev.clientX - downX, ev.clientY - downY) > 5) {
         onHumanInputYieldRef.current?.('pointerdrag');
         return;
+      }
+      const interiorHit = hitTestInterior(ev as unknown as PointerEvent);
+      if (interiorHit) {
+        if (typeof interiorHit.userData?.solverStepIndex === 'number') {
+          onStepSolverStepRef.current?.({ index: interiorHit.userData.solverStepIndex });
+          return;
+        }
+        if (typeof interiorHit.userData?.atlasNodeId === 'string') {
+          onSelectNodeRef.current(interiorHit.userData.atlasNodeId);
+          return;
+        }
       }
       const hit = hitTest(ev as unknown as PointerEvent);
       const curSelected = selectedNodeIdRef.current;
@@ -906,7 +954,7 @@ export function StratifiedScene3D({
         }
       }
       const sweep = cameraSweepRef.current;
-      if (sweep && agentFollowModeRef.current !== 'following') {
+      if (sweep && sweep.requiresFollow && agentFollowModeRef.current !== 'following') {
         cameraSweepRef.current = null;
       } else if (sweep) {
         const liveReducedMotion =
@@ -988,11 +1036,12 @@ export function StratifiedScene3D({
       lastFitRef.current !== null && lastFitRef.current.serial !== fitSerial;
     if (
       !isManualReset &&
-      agentCameraRequest &&
-      agentFollowMode === 'following' &&
-      (agentCameraRequest.focusNodeIds.length > 0 ||
-        agentCameraRequest.highlightEdgeIds.length > 0 ||
-        agentCameraRequest.preset !== 'iso_overview')
+      ((solverInterior && Boolean(activeSolverTelemetry)) ||
+        (agentCameraRequest &&
+          (agentFollowMode === 'following' || Boolean(agentCameraRequest.allowWhenPaused)) &&
+          (agentCameraRequest.focusNodeIds.length > 0 ||
+            agentCameraRequest.highlightEdgeIds.length > 0 ||
+            agentCameraRequest.preset !== 'iso_overview')))
     ) {
       lastFitRef.current = { signature: fitSignature, serial: fitSerial };
       return;
@@ -1023,25 +1072,123 @@ export function StratifiedScene3D({
     nodes,
     agentCameraRequest,
     agentFollowMode,
+    solverInterior,
+    activeSolverTelemetry,
     syncCameraTelemetry,
   ]);
 
-  // 2b. Semantic Agent Camera Choreography (#86): bounding-frustum + slab/column occlusion solver
-  const appliedAgentSeqRef = useRef<{ seq: number; posCount: number } | null>(null);
+  // 2b/2c. Semantic Agent Camera Choreography (#86) & Z=2 Solver Interior Framing (#87)
+  const appliedAgentKeyRef = useRef<string | null>(null);
+  const appliedInteriorKeyRef = useRef<string | null>(null);
+  const wasSolverInteriorRef = useRef(false);
   useEffect(() => {
-    if (!agentCameraRequest || agentFollowMode !== 'following') {
+    const cam = cameraRef.current;
+    const ctrl = controlsRef.current;
+    if (!cam || !ctrl) return;
+
+    const applyCameraMove = (
+      toPos: [number, number, number],
+      toTarget: [number, number, number],
+      boundingRadius: number,
+      distance: number,
+      requiresFollow: boolean,
+    ) => {
+      cam.far = Math.max(520, distance + boundingRadius * 8);
+      cam.updateProjectionMatrix();
+      ctrl.maxDistance = cam.far / 2;
+      const reducedMotion =
+        typeof window !== 'undefined' &&
+        window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+      if (reducedMotion) {
+        cameraSweepRef.current = null;
+        const cut = computeCameraTransition({
+          fromPos: [cam.position.x, cam.position.y, cam.position.z],
+          fromTarget: [ctrl.target.x, ctrl.target.y, ctrl.target.z],
+          toPos,
+          toTarget,
+          prefersReducedMotion: true,
+          progress01: 1,
+        });
+        cam.position.set(...cut.position);
+        ctrl.target.set(...cut.target);
+        ctrl.update();
+        syncCameraTelemetry();
+      } else {
+        cameraSweepRef.current = {
+          startMs: performance.now(),
+          fromPos: [cam.position.x, cam.position.y, cam.position.z],
+          fromTarget: [ctrl.target.x, ctrl.target.y, ctrl.target.z],
+          toPos,
+          toTarget,
+          requiresFollow,
+        };
+      }
+    };
+
+    if (solverInterior && activeSolverTelemetry) {
+      const interiorKey = `${interiorAnchorCenter.map((v) => v.toFixed(2)).join(',')}|${
+        agentCameraRequest?.seq ?? 0
+      }|${activeSolverTelemetry.model_name}|${activeSolverTelemetry.telemetry_tier}|${cam.aspect.toFixed(2)}`;
+      if (appliedInteriorKeyRef.current !== interiorKey) {
+        const framing = solveSolverInteriorCameraFraming({
+          anchorCenter: interiorAnchorCenter,
+          telemetry: activeSolverTelemetry,
+          stepIndex: solverStep,
+          fovDeg: cam.fov,
+          aspect: cam.aspect,
+          viewportRightInsetRatio: 0.32,
+          viewportBottomInsetRatio: 0.09,
+          viewportTopInsetRatio: 0.08,
+        });
+        applyCameraMove(
+          framing.cameraPosition,
+          framing.cameraTarget,
+          framing.boundingRadius,
+          framing.distance,
+          false,
+        );
+        appliedInteriorKeyRef.current = interiorKey;
+        appliedAgentKeyRef.current = null;
+      }
+      wasSolverInteriorRef.current = true;
+      return;
+    }
+
+    const justExitedInterior = wasSolverInteriorRef.current;
+    wasSolverInteriorRef.current = false;
+    appliedInteriorKeyRef.current = null;
+
+    if (!agentCameraRequest) {
+      if (justExitedInterior) {
+        setFitSerial((s) => s + 1);
+      } else {
+        cameraSweepRef.current = null;
+      }
+      return;
+    }
+    const allowed =
+      agentFollowMode === 'following' ||
+      Boolean(agentCameraRequest.allowWhenPaused) ||
+      justExitedInterior;
+    if (!allowed) {
       cameraSweepRef.current = null;
       return;
     }
-    if (
-      appliedAgentSeqRef.current?.seq === agentCameraRequest.seq &&
-      appliedAgentSeqRef.current?.posCount === framingPositionMap.size
-    ) {
+    if (framingPositionMap.size === 0) return;
+
+    const focusPosKey = agentCameraRequest.focusNodeIds
+      .slice(0, 6)
+      .map((id) => {
+        const p = framingPositionMap.get(id);
+        return p ? `${id}@${p[0].toFixed(1)},${p[1].toFixed(1)},${p[2].toFixed(1)}` : id;
+      })
+      .join(';');
+    const agentKey = `${agentCameraRequest.seq}|${agentCameraRequest.preset}|${compactVisible ? 1 : 0}|${
+      flatten2D ? 1 : 0
+    }|${framingPositionMap.size}|${focusPosKey}`;
+    if (!justExitedInterior && appliedAgentKeyRef.current === agentKey) {
       return;
     }
-    const cam = cameraRef.current;
-    const ctrl = controlsRef.current;
-    if (!cam || !ctrl || framingPositionMap.size === 0) return;
 
     const framing = solveSemanticCameraFraming({
       preset: agentCameraRequest.preset,
@@ -1054,40 +1201,14 @@ export function StratifiedScene3D({
       aspect: cam.aspect,
       flatten2D,
     });
-    cam.far = Math.max(520, framing.distance + framing.boundingRadius * 8);
-    cam.updateProjectionMatrix();
-    ctrl.maxDistance = cam.far / 2;
-
-    const reducedMotion =
-      typeof window !== 'undefined' &&
-      window.matchMedia('(prefers-reduced-motion: reduce)').matches;
-    if (reducedMotion) {
-      cameraSweepRef.current = null;
-      const cut = computeCameraTransition({
-        fromPos: [cam.position.x, cam.position.y, cam.position.z],
-        fromTarget: [ctrl.target.x, ctrl.target.y, ctrl.target.z],
-        toPos: framing.cameraPosition,
-        toTarget: framing.cameraTarget,
-        prefersReducedMotion: true,
-        progress01: 1,
-      });
-      cam.position.set(...cut.position);
-      ctrl.target.set(...cut.target);
-      ctrl.update();
-      syncCameraTelemetry();
-    } else {
-      cameraSweepRef.current = {
-        startMs: performance.now(),
-        fromPos: [cam.position.x, cam.position.y, cam.position.z],
-        fromTarget: [ctrl.target.x, ctrl.target.y, ctrl.target.z],
-        toPos: framing.cameraPosition,
-        toTarget: framing.cameraTarget,
-      };
-    }
-    appliedAgentSeqRef.current = {
-      seq: agentCameraRequest.seq,
-      posCount: framingPositionMap.size,
-    };
+    applyCameraMove(
+      framing.cameraPosition,
+      framing.cameraTarget,
+      framing.boundingRadius,
+      framing.distance,
+      !agentCameraRequest.allowWhenPaused && !justExitedInterior,
+    );
+    appliedAgentKeyRef.current = agentKey;
   }, [
     agentCameraRequest,
     agentFollowMode,
@@ -1095,6 +1216,11 @@ export function StratifiedScene3D({
     visibleEdges,
     extraBeamEndpoints,
     flatten2D,
+    compactVisible,
+    solverInterior,
+    activeSolverTelemetry,
+    interiorAnchorCenter,
+    solverStep,
     syncCameraTelemetry,
   ]);
 
@@ -1510,15 +1636,8 @@ export function StratifiedScene3D({
       contentGroup.add(new THREE.Line(traceGeo, traceMat));
     }
 
+    interiorPickablesRef.current = [];
     if (solverInterior && activeSolverTelemetry) {
-      const firstFocusedId = [...(agentFocusNodeIds ?? [])].find((id) => positions.has(id));
-      const basePos = firstFocusedId ? positions.get(firstFocusedId) : undefined;
-      const z2 = lifecycleProj?.wytheZ.get(2) ?? (basePos ? basePos[2] : 14);
-      const anchorCenter: [number, number, number] = [
-        basePos ? basePos[0] : 0,
-        flatten2D ? 2.5 : (basePos ? Math.max(4, basePos[1] + 5.0) : 10),
-        z2,
-      ];
       const reducedMotion =
         typeof window !== 'undefined' &&
         window.matchMedia('(prefers-reduced-motion: reduce)').matches;
@@ -1526,8 +1645,10 @@ export function StratifiedScene3D({
         contentGroup,
         activeSolverTelemetry,
         solverStep,
-        anchorCenter,
+        interiorAnchorCenter,
         reducedMotion,
+        polarity,
+        interiorPickablesRef.current,
       );
     }
 
@@ -1565,6 +1686,7 @@ export function StratifiedScene3D({
     solverInterior,
     solverStep,
     activeSolverTelemetry,
+    interiorAnchorCenter,
     containerEntrypointIds,
     syncCameraTelemetry,
   ]);
@@ -1809,6 +1931,23 @@ export function StratifiedScene3D({
 
       {/* Stratum Labels */}
       <div className="pointer-events-none absolute left-4 top-4 space-y-1.5 font-mono text-[11px]">
+        {solverInterior && activeSolverTelemetry ? (
+          <div
+            className={`max-w-[235px] border px-2 py-1 text-[10px] shadow-md backdrop-blur ${
+              isLight
+                ? 'border-[#059669] bg-[#ffffff]/95 text-[#0f172a]'
+                : 'border-emerald-500/45 bg-slate-950/90 text-emerald-200'
+            }`}
+          >
+            <div className={`font-semibold ${isLight ? 'text-[#065f46]' : 'text-emerald-300'}`}>
+              Z=2 SOLVER INTERIOR
+            </div>
+            <div className={isLight ? 'text-[#334155]' : 'text-slate-300'}>
+              {visibleNodes.length.toLocaleString()} nodes · {activeSolverTelemetry.telemetry_tier}
+            </div>
+          </div>
+        ) : (
+          <>
         {flatten2D ? (
           <div className="flex items-center gap-2 text-teal-300">
             <span className="inline-block h-2 w-2" style={{ backgroundColor: activePalette.manipulate }} />
@@ -1918,20 +2057,34 @@ export function StratifiedScene3D({
             <div className="text-[10px] text-slate-200">{visualFiducial.reason}</div>
           </div>
         )}
+          </>
+        )}
       </div>
 
       {/* Agent Co-Navigation HUD Pill & Tour / Chronicle Timeline Scrubber (#86 / #88) */}
-      <div className="absolute right-4 top-4 z-10 flex max-w-md flex-col items-end gap-2 font-mono text-xs">
+      <div
+        className={`absolute right-4 top-4 z-10 flex max-h-[calc(100%-4.25rem)] flex-col items-end gap-1.5 overflow-y-auto pr-0.5 font-mono text-xs ${
+          solverInterior ? 'w-[356px] max-w-[356px]' : 'max-w-[400px]'
+        }`}
+      >
         {onToggleAgentFollow && (
-          <div className="flex flex-wrap items-center gap-1.5 border border-slate-700 bg-slate-950/95 px-2.5 py-1.5 shadow-xl backdrop-blur">
+          <div
+            className={`flex flex-wrap items-center gap-1.5 border px-2 py-1 shadow-xl backdrop-blur ${
+              isLight ? 'border-[#94a3b8] bg-[#ffffff]/95 text-[#0f172a]' : 'border-slate-700 bg-slate-950/95'
+            }`}
+          >
             <button
               type="button"
               aria-pressed={agentFollowMode === 'following'}
               onClick={onToggleAgentFollow}
               className={`min-h-6 border px-2 py-0.5 text-[11px] font-semibold focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-teal-400 ${
                 agentFollowMode === 'following'
-                  ? 'border-teal-400/60 bg-teal-500/20 text-teal-200'
-                  : 'border-amber-400/80 bg-amber-950/90 text-amber-100'
+                  ? isLight
+                    ? 'border-[#0d9488] bg-[#ccfbf1] text-[#115e59]'
+                    : 'border-teal-400/60 bg-teal-500/20 text-teal-200'
+                  : isLight
+                    ? 'border-[#d97706] bg-[#fef3c7] text-[#78350f]'
+                    : 'border-amber-400/80 bg-amber-950/90 text-amber-100'
               }`}
             >
               {agentFollowMode === 'following'
@@ -1943,7 +2096,11 @@ export function StratifiedScene3D({
                 type="button"
                 onClick={onRejectPendingAgentCommand}
                 aria-label="Reject queued agent camera command"
-                className="min-h-6 border border-rose-500/45 bg-rose-950/75 px-2 py-0.5 text-[10px] text-rose-200 hover:border-rose-300 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-teal-400"
+                className={`min-h-6 border px-2 py-0.5 text-[10px] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-teal-400 ${
+                  isLight
+                    ? 'border-[#be123c] bg-[#ffe4e6] text-[#881337]'
+                    : 'border-rose-500/45 bg-rose-950/75 text-rose-200 hover:border-rose-300'
+                }`}
               >
                 Reject Queued
               </button>
@@ -1964,7 +2121,11 @@ export function StratifiedScene3D({
                     }
                   });
                 }}
-                className="flex min-h-6 items-center gap-1 border border-sky-500/40 bg-sky-950/60 px-2 py-0.5 text-[11px] text-sky-200 hover:border-sky-300 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-teal-400"
+                className={`flex min-h-6 items-center gap-1 border px-2 py-0.5 text-[11px] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-teal-400 ${
+                  isLight
+                    ? 'border-[#0284c7] bg-[#e0f2fe] text-[#0c4a6e]'
+                    : 'border-sky-500/40 bg-sky-950/60 text-sky-200 hover:border-sky-300'
+                }`}
               >
                 <Copy className="h-3 w-3" />
                 {copiedPermalink ? 'Copied Link' : 'Permalink'}
@@ -1973,11 +2134,13 @@ export function StratifiedScene3D({
           </div>
         )}
 
-        {(layoutMode === 'lifecycle_z' || layoutMode === 'temporal_z') && onChangeZWytheSlice && (
+        {!solverInterior && (layoutMode === 'lifecycle_z' || layoutMode === 'temporal_z') && onChangeZWytheSlice && (
           <div
             role="group"
             aria-label="Filter Z-axis wythe or snapshot slice"
-            className="flex flex-wrap items-center gap-1 border border-slate-700 bg-slate-950/95 px-2 py-1 text-[10px] backdrop-blur"
+            className={`flex flex-wrap items-center gap-1 border px-2 py-1 text-[10px] backdrop-blur ${
+              isLight ? 'border-[#94a3b8] bg-[#ffffff]/95' : 'border-slate-700 bg-slate-950/95'
+            }`}
           >
             {(layoutMode === 'lifecycle_z'
               ? ([
@@ -1999,8 +2162,12 @@ export function StratifiedScene3D({
                 onClick={() => onChangeZWytheSlice(sKey)}
                 className={`min-h-6 border px-1.5 py-0.5 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-teal-400 ${
                   zWytheSlice === sKey
-                    ? 'border-teal-400/60 bg-teal-500/20 text-teal-200'
-                    : 'border-slate-700 bg-slate-900 text-slate-300 hover:text-slate-100'
+                    ? isLight
+                      ? 'border-[#0d9488] bg-[#ccfbf1] font-semibold text-[#115e59]'
+                      : 'border-teal-400/60 bg-teal-500/20 text-teal-200'
+                    : isLight
+                      ? 'border-[#94a3b8] bg-[#f1f5f9] text-[#0f172a]'
+                      : 'border-slate-700 bg-slate-900 text-slate-300 hover:text-slate-100'
                 }`}
               >
                 {sLabel}
@@ -2010,9 +2177,15 @@ export function StratifiedScene3D({
         )}
 
         {(agentCaption || agentHaltedReason || agentTimelineItems.length > 0) && (
-          <div className="w-full border border-teal-500/45 bg-slate-950/95 p-2.5 text-slate-200 shadow-2xl backdrop-blur">
+          <div
+            className={`w-full border p-2 shadow-2xl backdrop-blur ${
+              isLight
+                ? 'border-[#0d9488] bg-[#ffffff]/95 text-[#0f172a]'
+                : 'border-teal-500/45 bg-slate-950/95 text-slate-200'
+            }`}
+          >
             {agentCaption && (
-              <div aria-live="polite" className="font-sans text-[11px] leading-snug text-slate-100">
+              <div aria-live="polite" className={`font-sans text-[11px] leading-snug ${isLight ? 'text-[#0f172a]' : 'text-slate-100'}`}>
                 {agentCaption}
               </div>
             )}
@@ -2020,7 +2193,9 @@ export function StratifiedScene3D({
               <div
                 role="status"
                 aria-live="polite"
-                className="mt-1.5 border border-rose-500/50 bg-rose-950/60 px-2 py-1 font-mono text-[10px] text-rose-200"
+                className={`mt-1 border px-2 py-0.5 font-mono text-[10px] ${
+                  isLight ? 'border-[#be123c] bg-[#ffe4e6] text-[#881337]' : 'border-rose-500/50 bg-rose-950/60 text-rose-200'
+                }`}
               >
                 Live Follow Halted: {agentHaltedReason}
               </div>
@@ -2032,30 +2207,31 @@ export function StratifiedScene3D({
                 ];
               const isLiveFollowing = agentLiveFollowing && agentFollowMode === 'following';
               return (
-                <div className="mt-2 space-y-1.5 border-t border-slate-800 pt-2 text-[11px]">
-                  {(chronicleMeta?.kitName ||
-                    chronicleMeta?.statusHeadline ||
-                    chronicleMeta?.verificationSummary) && (
-                    <div className="space-y-1 border border-slate-800 bg-slate-900/75 px-2 py-1.5 text-[10px]">
+                <div className={`mt-1.5 space-y-1.5 border-t pt-1.5 text-[11px] ${isLight ? 'border-[#cbd5e1]' : 'border-slate-800'}`}>
+                  {!solverInterior &&
+                    (chronicleMeta?.kitName ||
+                      chronicleMeta?.statusHeadline ||
+                      chronicleMeta?.verificationSummary) && (
+                    <div className={`space-y-1 border px-2 py-1 text-[10px] ${isLight ? 'border-[#cbd5e1] bg-[#f8fafc]' : 'border-slate-800 bg-slate-900/75'}`}>
                       <div className="flex flex-wrap items-center justify-between gap-1">
                         {chronicleMeta.kitName && (
-                          <span className="font-semibold text-teal-200">
+                          <span className={`font-semibold ${isLight ? 'text-[#115e59]' : 'text-teal-200'}`}>
                             {chronicleMeta.kitName}
                             {chronicleMeta.actionLabel ? ` · ${chronicleMeta.actionLabel}` : ''}
                           </span>
                         )}
                         {chronicleMeta.inputMode && (
-                          <span className="border border-sky-500/40 bg-sky-950/60 px-1.5 py-0.5 text-[9px] text-sky-200">
+                          <span className={`border px-1.5 py-0.5 text-[9px] ${isLight ? 'border-[#0284c7] bg-[#e0f2fe] text-[#0c4a6e]' : 'border-sky-500/40 bg-sky-950/60 text-sky-200'}`}>
                             {chronicleMeta.inputMode.replace(/_/g, ' ').toUpperCase()}
                           </span>
                         )}
                       </div>
                       {chronicleMeta.statusHeadline && (
-                        <div className="text-slate-100">{chronicleMeta.statusHeadline}</div>
+                        <div className={isLight ? 'text-[#0f172a]' : 'text-slate-100'}>{chronicleMeta.statusHeadline}</div>
                       )}
                       <div className="flex flex-wrap items-center gap-1.5">
                         {chronicleMeta.verificationSummary && (
-                          <span className="border border-emerald-500/40 bg-emerald-950/50 px-1.5 py-0.5 text-[9px] text-emerald-200">
+                          <span className={`border px-1.5 py-0.5 text-[9px] ${isLight ? 'border-[#059669] bg-[#d1fae5] text-[#065f46]' : 'border-emerald-500/40 bg-emerald-950/50 text-emerald-200'}`}>
                             {chronicleMeta.verificationSummary}
                           </span>
                         )}
@@ -2064,7 +2240,7 @@ export function StratifiedScene3D({
                             href={chronicleMeta.jaegerTraceUrl}
                             target="_blank"
                             rel="noopener noreferrer"
-                            className="border border-amber-400/50 bg-amber-950/50 px-1.5 py-0.5 text-[9px] text-amber-200 underline hover:border-amber-300"
+                            className={`border px-1.5 py-0.5 text-[9px] underline ${isLight ? 'border-[#d97706] bg-[#fef3c7] text-[#78350f]' : 'border-amber-400/50 bg-amber-950/50 text-amber-200 hover:border-amber-300'}`}
                           >
                             Open trace in Jaeger
                           </a>
@@ -2073,7 +2249,7 @@ export function StratifiedScene3D({
                     </div>
                   )}
                   <div className="flex flex-wrap items-center justify-between gap-1">
-                    <span className="truncate font-semibold text-teal-300">
+                    <span className={`truncate font-semibold ${isLight ? 'text-[#115e59]' : 'text-teal-300'}`}>
                       {curStep.kind === 'chronicle' ? 'Chronicle' : 'Tour'}{' '}
                       {curStep.index + 1}/{agentTimelineItems.length}: {curStep.title}
                       {curStep.tier ? ` (${curStep.tier})` : ''}
@@ -2087,8 +2263,12 @@ export function StratifiedScene3D({
                         onClick={onToggleAgentFollow}
                         className={`min-h-6 border px-1.5 py-0.5 text-[10px] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-teal-400 ${
                           isLiveFollowing
-                            ? 'border-teal-400/60 bg-teal-500/20 text-teal-200'
-                            : 'border-amber-400/70 bg-amber-950/80 text-amber-200'
+                            ? isLight
+                              ? 'border-[#0d9488] bg-[#ccfbf1] text-[#115e59]'
+                              : 'border-teal-400/60 bg-teal-500/20 text-teal-200'
+                            : isLight
+                              ? 'border-[#d97706] bg-[#fef3c7] text-[#78350f]'
+                              : 'border-amber-400/70 bg-amber-950/80 text-amber-200'
                         }`}
                       >
                         Live Follow: {isLiveFollowing ? 'Following' : 'Paused — Resume Follow'}
@@ -2107,14 +2287,24 @@ export function StratifiedScene3D({
                             onClick={() => onStepAgentTimeline?.({ index: stItem.index })}
                             className={`border px-1.5 py-0.5 text-[9px] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-teal-400 ${
                               isCur
-                                ? 'border-amber-300 bg-amber-500/25 text-amber-100 font-semibold'
+                                ? isLight
+                                  ? 'border-[#d97706] bg-[#fef3c7] font-semibold text-[#78350f]'
+                                  : 'border-amber-300 bg-amber-500/25 font-semibold text-amber-100'
                                 : stItem.status === 'failed'
-                                  ? 'border-rose-500/50 bg-rose-950/60 text-rose-200'
+                                  ? isLight
+                                    ? 'border-[#be123c] bg-[#ffe4e6] text-[#881337]'
+                                    : 'border-rose-500/50 bg-rose-950/60 text-rose-200'
                                   : stItem.status === 'warning'
-                                    ? 'border-amber-500/40 bg-amber-950/40 text-amber-200'
+                                    ? isLight
+                                      ? 'border-[#d97706] bg-[#fef3c7] text-[#78350f]'
+                                      : 'border-amber-500/40 bg-amber-950/40 text-amber-200'
                                     : stItem.status === 'pending'
-                                      ? 'border-slate-700 bg-slate-900 text-slate-400'
-                                      : 'border-teal-500/40 bg-teal-950/40 text-teal-200'
+                                      ? isLight
+                                        ? 'border-[#94a3b8] bg-[#f1f5f9] text-[#334155]'
+                                        : 'border-slate-700 bg-slate-900 text-slate-400'
+                                      : isLight
+                                        ? 'border-[#0d9488] bg-[#ccfbf1] text-[#115e59]'
+                                        : 'border-teal-500/40 bg-teal-950/40 text-teal-200'
                             }`}
                           >
                             {stItem.phaseKey ?? `#${stItem.index + 1}`}
@@ -2126,7 +2316,11 @@ export function StratifiedScene3D({
                           type="button"
                           onClick={onOverviewAgentTimeline}
                           aria-label="Frame entire pipeline overview"
-                          className="border border-amber-400/50 bg-amber-950/50 px-1.5 py-0.5 text-[9px] text-amber-200 hover:border-amber-300 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-teal-400"
+                          className={
+                            isLight
+                              ? 'border border-[#d97706] bg-[#fef3c7] px-1.5 py-0.5 text-[9px] font-semibold text-[#78350f] hover:bg-[#fde68a] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-teal-400'
+                              : 'border border-amber-400/50 bg-amber-950/50 px-1.5 py-0.5 text-[9px] text-amber-200 hover:border-amber-300 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-teal-400'
+                          }
                         >
                           Overview
                         </button>
@@ -2138,8 +2332,12 @@ export function StratifiedScene3D({
                           onClick={onToggleSolverInterior}
                           className={`border px-1.5 py-0.5 text-[9px] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-teal-400 ${
                             solverInterior
-                              ? 'border-emerald-300 bg-emerald-500/25 font-semibold text-emerald-100'
-                              : 'border-cyan-500/45 bg-cyan-950/60 text-cyan-200 hover:border-cyan-300'
+                              ? isLight
+                                ? 'border-[#059669] bg-[#d1fae5] font-semibold text-[#065f46]'
+                                : 'border-emerald-300 bg-emerald-500/25 font-semibold text-emerald-100'
+                              : isLight
+                                ? 'border-[#0e7490] bg-[#cffafe] font-medium text-[#155e75] hover:bg-[#a5f3fc]'
+                                : 'border-cyan-500/45 bg-cyan-950/60 text-cyan-200 hover:border-cyan-300'
                           }`}
                         >
                           {solverInterior ? 'Exit Solver Interior (Z=2)' : 'Step Inside Solver (Z=2)'}
@@ -2148,75 +2346,173 @@ export function StratifiedScene3D({
                     </div>
                   )}
                   {solverInterior && activeSolverTelemetry && (() => {
-                    const comp = computeInteriorKeyframeState(activeSolverTelemetry, solverStep);
+                    const comp = computeInteriorKeyframeState(activeSolverTelemetry, solverStep, interiorAnchorCenter);
                     const kf = comp.keyframe;
+                    const lastKf = activeSolverTelemetry.keyframes?.[Math.max(0, (activeSolverTelemetry.keyframes?.length ?? 1) - 1)];
+                    const totalClockLabel = lastKf?.recorded_clock_label ?? kf.recorded_clock_label;
+                    const speedTag = interiorSpeed < 1 ? `${interiorSpeed}x slow-mo` : '1x real-time';
+                    const sourceProv = kf.source_label ?? (kf.source_line ? `line ${kf.source_line}` : null);
                     return (
-                      <div className="space-y-1 border border-emerald-500/40 bg-slate-900/90 p-1.5 text-[10px]">
+                      <div className={`space-y-1 border p-1.5 text-[10px] ${
+                        isLight ? 'border-[#059669] bg-[#ffffff] text-[#0f172a]' : 'border-emerald-500/40 bg-slate-900/90 text-slate-200'
+                      }`}>
                         <div className="flex flex-wrap items-center justify-between gap-1">
-                          <span className="font-semibold text-emerald-300">
-                            Z=2 Solver Interior ({kf.step_index + 1}/{comp.totalSteps}) · {kf.recorded_clock_label}
+                          <span className={`font-semibold ${isLight ? 'text-[#065f46]' : 'text-emerald-300'}`}>
+                            Z=2 Solver Interior ({kf.step_index + 1}/{comp.totalSteps}) · {kf.recorded_clock_label} / {totalClockLabel} · {speedTag}
                           </span>
-                          <span className="border border-cyan-500/40 bg-cyan-950/60 px-1 py-0.5 text-[9px] text-cyan-200">
-                            {comp.boundSide === 'ceiling' ? 'MAXIMIZE CEILING' : 'MINIMIZE FLOOR'}
+                          <span className={`border px-1 py-0.5 text-[9px] font-semibold ${
+                            comp.isGapClosed
+                              ? isLight
+                                ? 'border-[#059669] bg-[#d1fae5] text-[#065f46]'
+                                : 'border-emerald-400/50 bg-emerald-950/60 text-emerald-200'
+                              : isLight
+                                ? 'border-[#0e7490] bg-[#cffafe] text-[#155e75]'
+                                : 'border-cyan-500/40 bg-cyan-950/60 text-cyan-200'
+                          }`}>
+                            {comp.isGapClosed ? 'OPTIMAL PROVED · Gap: 0' : comp.boundSide === 'ceiling' ? 'MAXIMIZE CEILING' : 'MINIMIZE FLOOR'}
                           </span>
                         </div>
-                        <div className="flex flex-wrap items-center gap-2 font-mono text-[9px] text-slate-200">
+                        <div className={`flex flex-wrap items-center gap-2 font-mono text-[9px] ${isLight ? 'text-[#0f172a]' : 'text-slate-200'}`}>
                           <span>Worker: {kf.worker}</span>
-                          <span>Best: {kf.incumbent_objective ?? 'n/a'}</span>
-                          <span>Bound: {kf.best_bound ?? 'n/a'}</span>
-                          <span>Gap: {kf.gap_abs ?? 'n/a'}</span>
+                          <span>Best: {formatSolverMetric(kf.incumbent_objective)}</span>
+                          <span>Bound: {formatSolverMetric(kf.best_bound)}</span>
+                          <span>Gap: {formatSolverMetric(kf.gap_abs)}</span>
                           {!kf.schedule_moved && kf.event_kind !== 'search_start' && (
-                            <span className="border border-amber-400/50 bg-amber-950/60 px-1 text-amber-200">
+                            <span className={`border px-1 font-semibold ${
+                              isLight ? 'border-[#d97706] bg-[#fef3c7] text-[#78350f]' : 'border-amber-400/50 bg-amber-950/60 text-amber-200'
+                            }`}>
                               Stationary best
                             </span>
                           )}
                         </div>
-                        <div className="text-slate-300">{kf.caption}</div>
-                        <div className="flex flex-wrap items-center gap-1">
-                          {onStepSolverStep && (
-                            <>
+                        {sourceProv && (
+                          <div
+                            title={kf.source_line ? `Source log line ${kf.source_line}` : undefined}
+                            className={`truncate font-mono text-[9px] ${isLight ? 'text-[#0c4a6e]' : 'text-sky-200/90'}`}
+                          >
+                            Source: {sourceProv}
+                          </div>
+                        )}
+                        <div className={isLight ? 'text-[#334155]' : 'text-slate-300'}>{kf.caption}</div>
+                        {comp.waypoints.length > 1 && onStepSolverStep && (
+                          <div className="flex max-h-12 flex-wrap items-center gap-1 overflow-y-auto pt-0.5">
+                            {comp.waypoints.map((wp) => (
                               <button
+                                key={wp.stepIndex}
                                 type="button"
-                                onClick={() => onStepSolverStep({ index: 0 })}
-                                aria-label="First solver interior step"
-                                className="border border-slate-700 bg-slate-950 px-1.5 py-0.5 text-slate-200 hover:border-emerald-400"
+                                aria-current={wp.active ? 'step' : undefined}
+                                title={wp.keyframe.source_label ?? wp.label}
+                                onClick={() => onStepSolverStep({ index: wp.stepIndex })}
+                                className={`border px-1 py-0.5 text-[9px] ${
+                                  wp.active
+                                    ? isLight
+                                      ? 'border-[#059669] bg-[#d1fae5] font-semibold text-[#065f46]'
+                                      : 'border-emerald-300 bg-emerald-500/25 font-semibold text-emerald-100'
+                                    : wp.isImprovement
+                                      ? isLight
+                                        ? 'border-[#0d9488] bg-[#ccfbf1] text-[#115e59]'
+                                        : 'border-teal-500/40 bg-teal-950/40 text-teal-200'
+                                      : isLight
+                                        ? 'border-[#94a3b8] bg-[#f1f5f9] text-[#0f172a]'
+                                        : 'border-slate-700 bg-slate-950 text-slate-400'
+                                }`}
                               >
-                                |&lt;
+                                #{wp.stepIndex + 1}{wp.isImprovement ? '★' : ''}
                               </button>
+                            ))}
+                          </div>
+                        )}
+                        <div className="flex flex-wrap items-center justify-between gap-1">
+                          <div className="flex flex-wrap items-center gap-1">
+                            {onStepSolverStep && (
+                              <>
+                                <button type="button" onClick={() => onStepSolverStep({ index: 0 })} aria-label="First solver interior step" className={`border px-1.5 py-0.5 ${isLight ? 'border-[#94a3b8] bg-[#f1f5f9] text-[#0f172a] hover:border-[#059669]' : 'border-slate-700 bg-slate-950 text-slate-200 hover:border-emerald-400'}`}>|&lt;</button>
+                                <button type="button" onClick={() => onStepSolverStep(-1)} aria-label="Previous solver interior step" className={`border px-1.5 py-0.5 ${isLight ? 'border-[#94a3b8] bg-[#f1f5f9] text-[#0f172a] hover:border-[#059669]' : 'border-slate-700 bg-slate-950 text-slate-200 hover:border-emerald-400'}`}>Prev</button>
+                                <button type="button" onClick={() => setInteriorPlaying((v) => !v)} className={`border px-1.5 py-0.5 font-semibold ${isLight ? 'border-[#059669] bg-[#d1fae5] text-[#065f46]' : 'border-emerald-500/40 bg-emerald-950/60 text-emerald-200'}`}>{interiorPlaying ? 'Pause' : 'Play'}</button>
+                                <button type="button" onClick={() => onStepSolverStep(1)} aria-label="Next solver interior step" className={`border px-1.5 py-0.5 ${isLight ? 'border-[#94a3b8] bg-[#f1f5f9] text-[#0f172a] hover:border-[#059669]' : 'border-slate-700 bg-slate-950 text-slate-200 hover:border-emerald-400'}`}>Next</button>
+                                <button type="button" onClick={() => onStepSolverStep({ index: Math.max(0, comp.totalSteps - 1) })} aria-label="Last solver interior step" className={`border px-1.5 py-0.5 ${isLight ? 'border-[#94a3b8] bg-[#f1f5f9] text-[#0f172a] hover:border-[#059669]' : 'border-slate-700 bg-slate-950 text-slate-200 hover:border-emerald-400'}`}>&gt;|</button>
+                              </>
+                            )}
+                          </div>
+                          <div className="flex items-center gap-1" role="group" aria-label="Solver interior replay speed">
+                            {([1, 0.25, 0.1] as const).map((spd) => (
                               <button
+                                key={spd}
                                 type="button"
-                                onClick={() => onStepSolverStep(-1)}
-                                aria-label="Previous solver interior step"
-                                className="border border-slate-700 bg-slate-950 px-1.5 py-0.5 text-slate-200 hover:border-emerald-400"
+                                aria-pressed={interiorSpeed === spd}
+                                onClick={() => setInteriorSpeed(spd)}
+                                className={`border px-1 py-0.5 text-[9px] ${
+                                  interiorSpeed === spd
+                                    ? isLight
+                                      ? 'border-[#0284c7] bg-[#e0f2fe] font-semibold text-[#0c4a6e]'
+                                      : 'border-sky-400 bg-sky-500/25 font-semibold text-sky-100'
+                                    : isLight
+                                      ? 'border-[#94a3b8] bg-[#f1f5f9] text-[#334155]'
+                                      : 'border-slate-700 bg-slate-950 text-slate-400'
+                                }`}
                               >
-                                Prev
+                                {spd}x
                               </button>
-                              <button
-                                type="button"
-                                onClick={() => setInteriorPlaying((v) => !v)}
-                                className="border border-emerald-500/40 bg-emerald-950/60 px-1.5 py-0.5 text-emerald-200"
-                              >
-                                {interiorPlaying ? 'Pause' : 'Play'}
-                              </button>
-                              <button
-                                type="button"
-                                onClick={() => onStepSolverStep(1)}
-                                aria-label="Next solver interior step"
-                                className="border border-slate-700 bg-slate-950 px-1.5 py-0.5 text-slate-200 hover:border-emerald-400"
-                              >
-                                Next
-                              </button>
-                              <button
-                                type="button"
-                                onClick={() => onStepSolverStep({ index: Math.max(0, comp.totalSteps - 1) })}
-                                aria-label="Last solver interior step"
-                                className="border border-slate-700 bg-slate-950 px-1.5 py-0.5 text-slate-200 hover:border-emerald-400"
-                              >
-                                &gt;|
-                              </button>
-                            </>
-                          )}
+                            ))}
+                          </div>
                         </div>
+                        {activeSolverTelemetry.telemetry_tier === 'stock_log' ? (
+                          <div className={`text-[9px] ${isLight ? 'text-[#334155]' : 'text-slate-400'}`}>
+                            Stock console log: incumbent &amp; bound trajectory only (0 rule bricks synthesized).
+                          </div>
+                        ) : comp.hasTier2Details && (
+                          <div className={`space-y-0.5 border-t pt-1 text-[9px] ${isLight ? 'border-[#cbd5e1]' : 'border-slate-700/40'}`}>
+                            {comp.changedChoices.length > 0 && (
+                              <div className="flex flex-wrap items-center gap-1">
+                                <span className={`font-semibold ${isLight ? 'text-[#0c4a6e]' : 'text-sky-300'}`}>Choice Δ:</span>
+                                {comp.changedChoices.slice(0, 2).map((ch, idx) => (
+                                  <span key={idx} title={ch} className={`max-w-[138px] truncate border px-1 ${isLight ? 'border-[#0284c7] bg-[#e0f2fe] text-[#0c4a6e]' : 'border-sky-500/40 bg-sky-950/60 text-sky-200'}`}>{ch}</span>
+                                ))}
+                                {comp.changedChoices.length > 2 && (
+                                  <span className={isLight ? 'text-[#0c4a6e]' : 'text-sky-300'}>+{comp.changedChoices.length - 2}</span>
+                                )}
+                              </div>
+                            )}
+                            {comp.forcedRipples.length > 0 && (
+                              <div className="flex flex-wrap items-center gap-1">
+                                <span className={`font-semibold ${isLight ? 'text-[#78350f]' : 'text-amber-300'}`}>Forced Ripples:</span>
+                                {comp.forcedRipples.slice(0, 2).map((rp, idx) => (
+                                  <span key={idx} title={rp} className={`max-w-[138px] truncate border px-1 ${isLight ? 'border-[#d97706] bg-[#fef3c7] text-[#78350f]' : 'border-amber-500/40 bg-amber-950/60 text-amber-200'}`}>{rp}</span>
+                                ))}
+                                {comp.forcedRipples.length > 2 && (
+                                  <span className={isLight ? 'text-[#78350f]' : 'text-amber-300'}>+{comp.forcedRipples.length - 2}</span>
+                                )}
+                              </div>
+                            )}
+                            {comp.bricks.length > 0 && (
+                              <div className="flex flex-wrap items-center gap-1">
+                                <span className={`font-semibold ${isLight ? 'text-[#065f46]' : 'text-emerald-300'}`}>Rule Deltas:</span>
+                                {comp.bricks.slice(0, 3).map((br) => (
+                                  <button
+                                    key={br.sample.brick_id}
+                                    type="button"
+                                    title={br.label}
+                                    disabled={!br.sample.node_id}
+                                    onClick={() => br.sample.node_id && onSelectNode(br.sample.node_id)}
+                                    className={`max-w-[148px] truncate border px-1 ${
+                                      isLight ? 'border-[#64748b] bg-[#f1f5f9] text-[#0f172a]' : 'border-slate-700 bg-slate-950 text-slate-200'
+                                    } ${br.sample.node_id ? 'hover:border-teal-400 cursor-pointer' : 'cursor-default'}`}
+                                  >
+                                    {br.label}
+                                  </button>
+                                ))}
+                                {comp.bricks.length > 3 && (
+                                  <span className={isLight ? 'text-[#065f46]' : 'text-emerald-300'}>+{comp.bricks.length - 3}</span>
+                                )}
+                              </div>
+                            )}
+                            {comp.transfers.length > 0 && (
+                              <div className={`truncate text-[9px] font-medium ${isLight ? 'text-[#881337]' : 'text-rose-200'}`} title={comp.transfers.map((t) => `${t.transfer.from_brick_id}→${t.transfer.to_brick_id} (${t.label})`).join(' · ')}>
+                                {comp.transfers.slice(0, 2).map((t) => `${t.transfer.from_brick_id}→${t.transfer.to_brick_id} (${t.label})`).join(' · ')}
+                              </div>
+                            )}
+                          </div>
+                        )}
                       </div>
                     );
                   })()}
@@ -2226,7 +2522,9 @@ export function StratifiedScene3D({
                         type="button"
                         onClick={() => onStepAgentTimeline({ index: 0 })}
                         aria-label="First tour or chronicle step"
-                        className="min-h-6 border border-slate-700 bg-slate-900 px-1.5 py-0.5 text-slate-200 hover:border-teal-400 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-teal-400"
+                        className={`min-h-6 border px-1.5 py-0.5 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-teal-400 ${
+                          isLight ? 'border-[#94a3b8] bg-[#f1f5f9] text-[#0f172a]' : 'border-slate-700 bg-slate-900 text-slate-200 hover:border-teal-400'
+                        }`}
                       >
                         |&lt;
                       </button>
@@ -2236,7 +2534,9 @@ export function StratifiedScene3D({
                         type="button"
                         onClick={() => onStepAgentTimeline(-1)}
                         aria-label="Previous tour or chronicle step"
-                        className="min-h-6 border border-slate-700 bg-slate-900 px-2 py-0.5 text-slate-200 hover:border-teal-400 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-teal-400"
+                        className={`min-h-6 border px-2 py-0.5 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-teal-400 ${
+                          isLight ? 'border-[#94a3b8] bg-[#f1f5f9] text-[#0f172a]' : 'border-slate-700 bg-slate-900 text-slate-200 hover:border-teal-400'
+                        }`}
                       >
                         Prev
                       </button>
@@ -2246,7 +2546,11 @@ export function StratifiedScene3D({
                         type="button"
                         onClick={onToggleAgentPlay}
                         aria-label={agentTimelinePlaying ? 'Pause walkthrough' : 'Play walkthrough'}
-                        className="flex min-h-6 items-center gap-1 border border-teal-500/40 bg-teal-950/70 px-2 py-0.5 text-teal-200 hover:border-teal-300 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-teal-400"
+                        className={`flex min-h-6 items-center gap-1 border px-2 py-0.5 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-teal-400 ${
+                          isLight
+                            ? 'border-[#0d9488] bg-[#ccfbf1] font-semibold text-[#115e59]'
+                            : 'border-teal-500/40 bg-teal-950/70 text-teal-200 hover:border-teal-300'
+                        }`}
                       >
                         {agentTimelinePlaying ? (
                           <Pause className="h-3 w-3" />
@@ -2261,7 +2565,9 @@ export function StratifiedScene3D({
                         type="button"
                         onClick={() => onStepAgentTimeline(1)}
                         aria-label="Next tour or chronicle step"
-                        className="min-h-6 border border-slate-700 bg-slate-900 px-2 py-0.5 text-slate-200 hover:border-teal-400 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-teal-400"
+                        className={`min-h-6 border px-2 py-0.5 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-teal-400 ${
+                          isLight ? 'border-[#94a3b8] bg-[#f1f5f9] text-[#0f172a]' : 'border-slate-700 bg-slate-900 text-slate-200 hover:border-teal-400'
+                        }`}
                       >
                         Next
                       </button>
@@ -2273,7 +2579,9 @@ export function StratifiedScene3D({
                           onStepAgentTimeline({ index: Math.max(0, agentTimelineItems.length - 1) })
                         }
                         aria-label="Last tour or chronicle step"
-                        className="min-h-6 border border-slate-700 bg-slate-900 px-1.5 py-0.5 text-slate-200 hover:border-teal-400 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-teal-400"
+                        className={`min-h-6 border px-1.5 py-0.5 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-teal-400 ${
+                          isLight ? 'border-[#94a3b8] bg-[#f1f5f9] text-[#0f172a]' : 'border-slate-700 bg-slate-900 text-slate-200 hover:border-teal-400'
+                        }`}
                       >
                         &gt;|
                       </button>
@@ -2283,7 +2591,9 @@ export function StratifiedScene3D({
                         type="button"
                         aria-expanded={showHudSubsteps}
                         onClick={() => setShowHudSubsteps((v) => !v)}
-                        className="min-h-6 border border-sky-500/40 bg-sky-950/60 px-2 py-0.5 text-sky-200 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-teal-400"
+                        className={`min-h-6 border px-2 py-0.5 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-teal-400 ${
+                          isLight ? 'border-[#0284c7] bg-[#e0f2fe] text-[#0c4a6e]' : 'border-sky-500/40 bg-sky-950/60 text-sky-200'
+                        }`}
                       >
                         {showHudSubsteps ? 'Hide' : 'Substeps'} ({curStep.substeps.length})
                       </button>
@@ -2293,7 +2603,11 @@ export function StratifiedScene3D({
                         type="button"
                         onClick={onExitAgentTimeline}
                         aria-label="Exit tour or chronicle playback"
-                        className="min-h-6 border border-rose-500/40 bg-rose-950/70 px-2 py-0.5 text-rose-200 hover:border-rose-300 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-teal-400"
+                        className={`min-h-6 border px-2 py-0.5 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-teal-400 ${
+                          isLight
+                            ? 'border-[#be123c] bg-[#ffe4e6] text-[#881337]'
+                            : 'border-rose-500/40 bg-rose-950/70 text-rose-200 hover:border-rose-300'
+                        }`}
                       >
                         Exit
                       </button>
@@ -2348,7 +2662,9 @@ export function StratifiedScene3D({
                   onClick={() => onSelectNode(hid)}
                   className={`border px-1.5 py-0.5 text-[10px] ${
                     isCur
-                      ? 'border-amber-300 bg-amber-500/25 text-amber-100'
+                      ? isLight
+                        ? 'border-[#d97706] bg-[#fef3c7] font-semibold text-[#78350f]'
+                        : 'border-amber-300 bg-amber-500/25 text-amber-100'
                       : 'border-slate-700 bg-slate-900 text-slate-200 hover:border-teal-400'
                   }`}
                 >

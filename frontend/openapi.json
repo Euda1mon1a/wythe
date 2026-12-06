@@ -11541,6 +11541,63 @@
             "maxLength": 320,
             "title": "Caption",
             "default": ""
+          },
+          "source_line": {
+            "anyOf": [
+              {
+                "type": "integer",
+                "maximum": 10000000.0,
+                "minimum": 1.0
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Source Line"
+          },
+          "source_label": {
+            "anyOf": [
+              {
+                "type": "string",
+                "maxLength": 200
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Source Label"
+          },
+          "changed_choices": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array",
+            "maxItems": 24,
+            "title": "Changed Choices"
+          },
+          "forced_ripples": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array",
+            "maxItems": 24,
+            "title": "Forced Ripples"
+          },
+          "bricks": {
+            "items": {
+              "$ref": "#/components/schemas/SolverBrickEnergySample"
+            },
+            "type": "array",
+            "maxItems": 32,
+            "title": "Bricks"
+          },
+          "frustration_transfers": {
+            "items": {
+              "$ref": "#/components/schemas/SolverFrustrationTransfer"
+            },
+            "type": "array",
+            "maxItems": 24,
+            "title": "Frustration Transfers"
           }
         },
         "additionalProperties": false,

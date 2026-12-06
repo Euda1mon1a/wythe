@@ -22,6 +22,10 @@ import {
 import { UnderstandingChainPanel } from '@/components/UnderstandingChainPanel';
 import { formatCalendarDay } from '@/lib/clock';
 import {
+  computeInteriorKeyframeState,
+  formatSolverMetric,
+} from '@/lib/solverInterior3D';
+import {
   normalizeViewportTimeline,
   type AgentCameraFollowState,
   type ChronicleTraceMeta,
@@ -52,6 +56,7 @@ interface AccessibleIndexViewProps {
   chronicleMeta?: ChronicleTraceMeta | null;
   solverInterior?: boolean;
   solverStep?: number;
+  polarity?: 'dark' | 'light';
   activeSlug?: string;
   sessionId?: string | null;
   clientId?: string | null;
@@ -95,6 +100,7 @@ export function AccessibleIndexView({
   chronicleMeta = null,
   solverInterior = false,
   solverStep = 0,
+  polarity = 'dark',
   activeSlug = '',
   sessionId = null,
   clientId = null,
@@ -119,6 +125,7 @@ export function AccessibleIndexView({
   onHumanNavigateYield,
   onSelectNode,
 }: AccessibleIndexViewProps) {
+  const isLight = polarity === 'light';
   const [search, setSearch] = useState('');
   const [tier, setTier] = useState<'all' | 'truth' | 'manipulate' | 'display'>('all');
   const [subkind, setSubkind] = useState<'all' | AtlasNode['subkind']>('all');
@@ -231,8 +238,12 @@ export function AccessibleIndexView({
                   onClick={onToggleAgentFollow}
                   className={`min-h-6 border px-2.5 py-0.5 font-mono text-xs focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-teal-400 ${
                     agentCameraState.liveFollowing && agentCameraState.followMode === 'following'
-                      ? 'border-teal-400/60 bg-teal-500/20 text-teal-200'
-                      : 'border-amber-400/60 bg-amber-950/70 text-amber-200'
+                      ? isLight
+                        ? 'border-[#0d9488] bg-[#ccfbf1] text-[#115e59]'
+                        : 'border-teal-400/60 bg-teal-500/20 text-teal-200'
+                      : isLight
+                        ? 'border-[#d97706] bg-[#fef3c7] text-[#78350f]'
+                        : 'border-amber-400/60 bg-amber-950/70 text-amber-200'
                   }`}
                 >
                   Live Follow:{' '}
@@ -247,8 +258,12 @@ export function AccessibleIndexView({
                 onClick={onToggleAgentFollow}
                 className={`min-h-6 border px-2.5 py-0.5 font-mono text-xs font-semibold focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-teal-400 ${
                   agentCameraState.followMode === 'following'
-                    ? 'border-teal-400/60 bg-teal-500/20 text-teal-200'
-                    : 'border-amber-400/80 bg-amber-950/90 text-amber-100'
+                    ? isLight
+                      ? 'border-[#0d9488] bg-[#ccfbf1] text-[#115e59]'
+                      : 'border-teal-400/60 bg-teal-500/20 text-teal-200'
+                    : isLight
+                      ? 'border-[#d97706] bg-[#fef3c7] text-[#78350f]'
+                      : 'border-amber-400/80 bg-amber-950/90 text-amber-100'
                 }`}
               >
                 {agentCameraState.followMode === 'following'
@@ -392,7 +407,11 @@ export function AccessibleIndexView({
                     type="button"
                     onClick={onOverviewAgentTimeline}
                     aria-label="Frame entire pipeline overview"
-                    className="min-h-6 border border-amber-400/50 bg-amber-950/50 px-2 py-0.5 text-amber-200 hover:border-amber-300 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-teal-400"
+                    className={`min-h-6 border px-2 py-0.5 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-teal-400 ${
+                      isLight
+                        ? 'border-[#d97706] bg-[#fef3c7] font-semibold text-[#78350f] hover:bg-[#fde68a]'
+                        : 'border-amber-400/50 bg-amber-950/50 text-amber-200 hover:border-amber-300'
+                    }`}
                   >
                     Overview
                   </button>
@@ -402,7 +421,15 @@ export function AccessibleIndexView({
                     type="button"
                     aria-pressed={solverInterior}
                     onClick={onToggleSolverInterior}
-                    className="min-h-6 border border-cyan-500/45 bg-cyan-950/60 px-2 py-0.5 text-cyan-200 hover:border-cyan-300 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-teal-400"
+                    className={`min-h-6 border px-2 py-0.5 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-teal-400 ${
+                      solverInterior
+                        ? isLight
+                          ? 'border-[#059669] bg-[#d1fae5] font-semibold text-[#065f46]'
+                          : 'border-emerald-300 bg-emerald-500/25 font-semibold text-emerald-100'
+                        : isLight
+                          ? 'border-[#0e7490] bg-[#cffafe] font-medium text-[#155e75] hover:bg-[#a5f3fc]'
+                          : 'border-cyan-500/45 bg-cyan-950/60 text-cyan-200 hover:border-cyan-300'
+                    }`}
                   >
                     {solverInterior ? 'Exit Solver Interior (Z=2)' : 'Step Inside Solver (Z=2)'}
                   </button>
@@ -492,33 +519,90 @@ export function AccessibleIndexView({
             )}
             {solverInterior && currentTimelineItem.solverTelemetry && (() => {
               const tel = currentTimelineItem.solverTelemetry;
+              const comp = computeInteriorKeyframeState(tel, solverStep);
               const kfs = tel.keyframes ?? [];
-              const curKf = kfs[Math.max(0, Math.min(kfs.length - 1, solverStep))] ?? null;
+              const curKf = comp.keyframe;
+              const totalClockLabel = kfs[Math.max(0, kfs.length - 1)]?.recorded_clock_label ?? curKf.recorded_clock_label;
+              const sourceProv = curKf.source_label ?? (curKf.source_line ? `line ${curKf.source_line}` : null);
               return (
-                <div className="mt-2 space-y-2 border border-emerald-500/35 bg-slate-950/90 p-2.5">
+                <div className={`mt-2 space-y-2 border p-2.5 ${isLight ? 'border-[#059669] bg-[#ffffff] text-[#0f172a]' : 'border-emerald-500/35 bg-slate-950/90 text-slate-200'}`}>
                   <div className="flex flex-wrap items-center justify-between gap-2">
-                    <span className="font-semibold text-emerald-300">
-                      Z=2 Solver Interior ({tel.telemetry_tier}, {tel.optimization_direction}) · {kfs.length} keyframes
+                    <span className={`font-semibold ${isLight ? 'text-[#065f46]' : 'text-emerald-300'}`}>
+                      Z=2 Solver Interior ({tel.telemetry_tier}, {tel.optimization_direction}) · {kfs.length} keyframes · {comp.boundLabel}
                     </span>
                     {onStepSolverStep && (
                       <div className="flex flex-wrap items-center gap-1">
-                        <button type="button" onClick={() => onStepSolverStep({ index: 0 })} className="border border-slate-700 bg-slate-900 px-1.5 py-0.5 text-slate-200">|&lt;</button>
-                        <button type="button" onClick={() => onStepSolverStep(-1)} className="border border-slate-700 bg-slate-900 px-2 py-0.5 text-slate-200">Prev</button>
-                        <button type="button" onClick={() => onStepSolverStep(1)} className="border border-slate-700 bg-slate-900 px-2 py-0.5 text-slate-200">Next</button>
-                        <button type="button" onClick={() => onStepSolverStep({ index: Math.max(0, kfs.length - 1) })} className="border border-slate-700 bg-slate-900 px-1.5 py-0.5 text-slate-200">&gt;|</button>
+                        <button type="button" onClick={() => onStepSolverStep({ index: 0 })} className={`border px-1.5 py-0.5 ${isLight ? 'border-[#94a3b8] bg-[#f1f5f9] text-[#0f172a]' : 'border-slate-700 bg-slate-900 text-slate-200'}`}>|&lt;</button>
+                        <button type="button" onClick={() => onStepSolverStep(-1)} className={`border px-2 py-0.5 ${isLight ? 'border-[#94a3b8] bg-[#f1f5f9] text-[#0f172a]' : 'border-slate-700 bg-slate-900 text-slate-200'}`}>Prev</button>
+                        <button type="button" onClick={() => onStepSolverStep(1)} className={`border px-2 py-0.5 ${isLight ? 'border-[#94a3b8] bg-[#f1f5f9] text-[#0f172a]' : 'border-slate-700 bg-slate-900 text-slate-200'}`}>Next</button>
+                        <button type="button" onClick={() => onStepSolverStep({ index: Math.max(0, kfs.length - 1) })} className={`border px-1.5 py-0.5 ${isLight ? 'border-[#94a3b8] bg-[#f1f5f9] text-[#0f172a]' : 'border-slate-700 bg-slate-900 text-slate-200'}`}>&gt;|</button>
                       </div>
                     )}
                   </div>
-                  {curKf && (
-                    <div className="text-[11px] text-slate-200">
-                      Clock: <strong>{curKf.recorded_clock_label}</strong> · Worker: {curKf.worker} · Best: {curKf.incumbent_objective ?? 'n/a'} · Bound: {curKf.best_bound ?? 'n/a'} · Gap: {curKf.gap_abs ?? 'n/a'} · {curKf.schedule_moved ? 'Incumbent moved' : 'Stationary best schedule'}
+                  <div className={`flex flex-wrap items-center gap-2 text-[11px] ${isLight ? 'text-[#0f172a]' : 'text-slate-200'}`}>
+                    <span>Clock: <strong>{curKf.recorded_clock_label} / {totalClockLabel}</strong></span>
+                    <span>Worker: {curKf.worker}</span>
+                    <span>Best: {formatSolverMetric(curKf.incumbent_objective)}</span>
+                    <span>Bound: {formatSolverMetric(curKf.best_bound)}</span>
+                    <span>Gap: {formatSolverMetric(curKf.gap_abs)}</span>
+                    {!curKf.schedule_moved && curKf.event_kind !== 'search_start' && (
+                      <span className={`border px-1.5 py-0.5 text-[10px] font-semibold ${isLight ? 'border-[#d97706] bg-[#fef3c7] text-[#78350f]' : 'border-amber-400/50 bg-amber-950/60 text-amber-200'}`}>
+                        Stationary best
+                      </span>
+                    )}
+                  </div>
+                  {sourceProv && (
+                    <div className={`text-[11px] ${isLight ? 'text-[#0c4a6e]' : 'text-sky-200'}`}>
+                      Source Provenance: <strong>{sourceProv}</strong>
+                    </div>
+                  )}
+                  {tel.telemetry_tier === 'stock_log' ? (
+                    <div className={`text-[11px] ${isLight ? 'text-[#334155]' : 'text-slate-400'}`}>
+                      Stock console log: incumbent &amp; bound trajectory only (0 rule bricks or variable ripples synthesized).
+                    </div>
+                  ) : comp.hasTier2Details && (
+                    <div className={`space-y-1.5 border-t pt-1.5 text-[11px] ${isLight ? 'border-[#cbd5e1]' : 'border-slate-700/40'}`}>
+                      {comp.changedChoices.length > 0 && (
+                        <div>
+                          <strong className={isLight ? 'text-[#0c4a6e]' : 'text-sky-300'}>Changed Choices:</strong>{' '}
+                          {comp.changedChoices.join(' · ')}
+                        </div>
+                      )}
+                      {comp.forcedRipples.length > 0 && (
+                        <div>
+                          <strong className={isLight ? 'text-[#78350f]' : 'text-amber-300'}>Forced Ripples:</strong>{' '}
+                          {comp.forcedRipples.join(' · ')}
+                        </div>
+                      )}
+                      {comp.bricks.length > 0 && (
+                        <div className="flex flex-wrap items-center gap-1.5">
+                          <strong className={isLight ? 'text-[#065f46]' : 'text-emerald-300'}>Rule Deltas:</strong>
+                          {comp.bricks.map((br) => (
+                            <button
+                              key={br.sample.brick_id}
+                              type="button"
+                              disabled={!br.sample.node_id}
+                              onClick={() => br.sample.node_id && onSelectNode(br.sample.node_id)}
+                              className={`border px-1.5 py-0.5 text-[10px] ${isLight ? 'border-[#64748b] bg-[#f1f5f9] text-[#0f172a]' : 'border-slate-700 bg-slate-900 text-slate-200'} ${br.sample.node_id ? 'hover:border-teal-400 cursor-pointer' : 'cursor-default'}`}
+                            >
+                              {br.label}
+                            </button>
+                          ))}
+                        </div>
+                      )}
+                      {comp.transfers.length > 0 && (
+                        <div className={isLight ? 'text-[#881337]' : 'text-rose-200'}>
+                          <strong>Frustration Tradeoffs:</strong>{' '}
+                          {comp.transfers.map((t) => `${t.transfer.from_brick_id} → ${t.transfer.to_brick_id} (${t.label})`).join(' · ')}
+                        </div>
+                      )}
                     </div>
                   )}
                   <div className="overflow-x-auto">
                     <table className="w-full border-collapse text-left text-[11px]">
                       <caption className="sr-only">Solver Interior Trajectory Keyframes</caption>
                       <thead>
-                        <tr className="border-b border-slate-800 text-slate-400">
+                        <tr className={`border-b ${isLight ? 'border-[#cbd5e1] text-[#334155]' : 'border-slate-800 text-slate-400'}`}>
                           <th className="py-1 pr-2">#</th>
                           <th className="py-1 pr-2">Clock</th>
                           <th className="py-1 pr-2">Event</th>
@@ -526,26 +610,40 @@ export function AccessibleIndexView({
                           <th className="py-1 pr-2">Best</th>
                           <th className="py-1 pr-2">Bound</th>
                           <th className="py-1 pr-2">Moved</th>
+                          <th className="py-1 pr-2">Source</th>
                         </tr>
                       </thead>
                       <tbody>
                         {kfs.map((kf) => (
-                          <tr key={kf.step_index} className={kf.step_index === solverStep ? 'bg-emerald-950/40 text-emerald-100' : 'text-slate-300'}>
+                          <tr
+                            key={kf.step_index}
+                            onClick={() => onStepSolverStep?.({ index: kf.step_index })}
+                            className={`${onStepSolverStep ? 'cursor-pointer' : ''} ${
+                              kf.step_index === solverStep
+                                ? isLight
+                                  ? 'bg-[#d1fae5] font-semibold text-[#065f46]'
+                                  : 'bg-emerald-950/40 text-emerald-100'
+                                : isLight
+                                  ? 'text-[#0f172a] hover:bg-[#f1f5f9]'
+                                  : 'text-slate-300 hover:bg-slate-900/60'
+                            }`}
+                          >
                             <td className="py-0.5 pr-2">{kf.step_index + 1}</td>
                             <td className="py-0.5 pr-2">{kf.recorded_clock_label}</td>
                             <td className="py-0.5 pr-2">{kf.event_kind}</td>
                             <td className="py-0.5 pr-2">{kf.worker}</td>
-                            <td className="py-0.5 pr-2">{kf.incumbent_objective ?? 'n/a'}</td>
-                            <td className="py-0.5 pr-2">{kf.best_bound ?? 'n/a'}</td>
+                            <td className="py-0.5 pr-2">{formatSolverMetric(kf.incumbent_objective)}</td>
+                            <td className="py-0.5 pr-2">{formatSolverMetric(kf.best_bound)}</td>
                             <td className="py-0.5 pr-2">{kf.schedule_moved ? 'Yes' : 'Stationary'}</td>
+                            <td className="py-0.5 pr-2">{kf.source_label ?? (kf.source_line ? `line ${kf.source_line}` : '—')}</td>
                           </tr>
                         ))}
                       </tbody>
                     </table>
                   </div>
                   {(tel.workers?.length ?? 0) > 0 && (
-                    <div className="text-[11px] text-slate-300">
-                      Portfolio Workers: {(tel.workers ?? []).map((w) => `${w.worker} (${w.role}, share=${Math.round((w.share_ratio ?? 0) * 100)}%)`).join(' · ')}
+                    <div className={`text-[11px] ${isLight ? 'text-[#334155]' : 'text-slate-300'}`}>
+                      Portfolio Workers: {comp.workers.map((w) => `${w.label} (${Math.round(w.shareRatio * 100)}%)`).join(' · ')}
                     </div>
                   )}
                 </div>
