@@ -1407,6 +1407,7 @@ export interface components {
             observed_at_label?: string | null;
             /** Last Improvement Sec */
             last_improvement_sec?: number | null;
+            solver_telemetry?: components["schemas"]["SolverInteriorTelemetry"] | null;
         };
         /** ChronicleTimeline */
         ChronicleTimeline: {
@@ -3964,6 +3965,106 @@ export interface components {
             /** Resolved Findings */
             resolved_findings?: components["schemas"]["BoundaryFinding"][];
         };
+        /** SolverBrickEnergySample */
+        SolverBrickEnergySample: {
+            /** Brick Id */
+            brick_id: string;
+            /** Label */
+            label: string;
+            /** Node Id */
+            node_id?: string | null;
+            /**
+             * Energy
+             * @default 0
+             */
+            energy: number;
+            /**
+             * Normalized Heat
+             * @default 0
+             */
+            normalized_heat: number;
+            /**
+             * Delta Energy
+             * @default 0
+             */
+            delta_energy: number;
+            /**
+             * Macro Spin
+             * @default 0
+             */
+            macro_spin: number;
+            /**
+             * Soft Slack Violation
+             * @default 0
+             */
+            soft_slack_violation: number;
+        };
+        /** SolverFrustrationTransfer */
+        SolverFrustrationTransfer: {
+            /** From Brick Id */
+            from_brick_id: string;
+            /** To Brick Id */
+            to_brick_id: string;
+            /** Delta From */
+            delta_from: number;
+            /** Delta To */
+            delta_to: number;
+            /**
+             * Coupling Weight
+             * @default 1
+             */
+            coupling_weight: number;
+        };
+        /** SolverInteriorTelemetry */
+        SolverInteriorTelemetry: {
+            /**
+             * Telemetry Tier
+             * @default stock_log
+             * @enum {string}
+             */
+            telemetry_tier: "stock_log" | "python_callback" | "cpp_instrumentation";
+            /**
+             * Optimization Direction
+             * @default unknown
+             * @enum {string}
+             */
+            optimization_direction: "maximize" | "minimize" | "unknown";
+            /**
+             * Status
+             * @default UNKNOWN
+             */
+            status: string;
+            /**
+             * Model Name
+             * @default
+             */
+            model_name: string;
+            /** Workers Configured */
+            workers_configured?: number | null;
+            /** Best Objective */
+            best_objective?: number | null;
+            /** Best Bound */
+            best_bound?: number | null;
+            /**
+             * Optimal Proved
+             * @default false
+             */
+            optimal_proved: boolean;
+            /**
+             * Automated Security Audit
+             * @default false
+             * @constant
+             */
+            automated_security_audit: false;
+            /** Workers */
+            workers?: components["schemas"]["SolverWorkerSample"][];
+            /** Bricks */
+            bricks?: components["schemas"]["SolverBrickEnergySample"][];
+            /** Frustration Transfers */
+            frustration_transfers?: components["schemas"]["SolverFrustrationTransfer"][];
+            /** Keyframes */
+            keyframes?: components["schemas"]["SolverTrajectoryKeyframe"][];
+        };
         /**
          * SolverSemanticComparison
          * @description Semantic multi-solution solver comparison (invariants over raw grid equality).
@@ -3999,6 +4100,92 @@ export interface components {
              * @default
              */
             note: string;
+        };
+        /** SolverTrajectoryKeyframe */
+        SolverTrajectoryKeyframe: {
+            /** Step Index */
+            step_index: number;
+            /**
+             * Event Kind
+             * @enum {string}
+             */
+            event_kind: "search_start" | "incumbent" | "bound_tightening" | "optimal_proof" | "halt";
+            /** Wall Time Sec */
+            wall_time_sec: number;
+            /**
+             * Recorded Clock Label
+             * @default 0.00s
+             */
+            recorded_clock_label: string;
+            /**
+             * Worker
+             * @default portfolio
+             */
+            worker: string;
+            /** Incumbent Objective */
+            incumbent_objective?: number | null;
+            /** Best Bound */
+            best_bound?: number | null;
+            /** Gap Abs */
+            gap_abs?: number | null;
+            /** Gap Ratio */
+            gap_ratio?: number | null;
+            /**
+             * Schedule Moved
+             * @default false
+             */
+            schedule_moved: boolean;
+            /**
+             * Basin U
+             * @default 0
+             */
+            basin_u: number;
+            /**
+             * Basin V
+             * @default 0
+             */
+            basin_v: number;
+            /**
+             * Energy Level
+             * @default 0.5
+             */
+            energy_level: number;
+            /**
+             * Caption
+             * @default
+             */
+            caption: string;
+        };
+        /** SolverWorkerSample */
+        SolverWorkerSample: {
+            /** Worker */
+            worker: string;
+            /**
+             * Role
+             * @default portfolio
+             */
+            role: string;
+            /**
+             * Incumbents Found
+             * @default 0
+             */
+            incumbents_found: number;
+            /**
+             * Bound Tightenings
+             * @default 0
+             */
+            bound_tightenings: number;
+            /**
+             * Share Ratio
+             * @default 0
+             */
+            share_ratio: number;
+            /** Accepted Moves */
+            accepted_moves?: number | null;
+            /** Trial Moves */
+            trial_moves?: number | null;
+            /** Conflicts Hz */
+            conflicts_hz?: number | null;
         };
         /** SourceSnippetLine */
         SourceSnippetLine: {
@@ -4390,6 +4577,10 @@ export interface components {
              * @enum {integer}
              */
             zoom_stratum: 1 | 2 | 3;
+            /** Solver Interior */
+            solver_interior?: boolean | null;
+            /** Solver Step */
+            solver_step?: number | null;
             /**
              * Framing Preset
              * @default iso_overview
@@ -4583,6 +4774,16 @@ export interface components {
              * @enum {integer}
              */
             zoom_stratum: 1 | 2 | 3;
+            /**
+             * Solver Interior
+             * @default false
+             */
+            solver_interior: boolean;
+            /**
+             * Solver Step
+             * @default 0
+             */
+            solver_step: number;
             /** Chronicle Timeline Id */
             chronicle_timeline_id?: string | null;
             /** Chronicle Phase Index */
@@ -4771,6 +4972,16 @@ export interface components {
              * @enum {integer}
              */
             zoom_stratum: 1 | 2 | 3;
+            /**
+             * Solver Interior
+             * @default false
+             */
+            solver_interior: boolean;
+            /**
+             * Solver Step
+             * @default 0
+             */
+            solver_step: number;
             /** Chronicle Timeline Id */
             chronicle_timeline_id?: string | null;
             /** Chronicle Phase Index */
@@ -5264,6 +5475,10 @@ export interface components {
              * @enum {integer}
              */
             zoom_stratum: 1 | 2 | 3;
+            /** Solver Interior */
+            solver_interior?: boolean | null;
+            /** Solver Step */
+            solver_step?: number | null;
             /**
              * Framing Preset
              * @default iso_overview

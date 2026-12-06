@@ -163,6 +163,11 @@ export type TourKeyframe = Omit<BaseTourKeyframe, 'reset_filters'> & {
 };
 export type ChronicleFrame = components['schemas']['ChronicleFrame'];
 export type ChronicleTimeline = components['schemas']['ChronicleTimeline'];
+export type SolverInteriorTelemetry = components['schemas']['SolverInteriorTelemetry'];
+export type SolverTrajectoryKeyframe = components['schemas']['SolverTrajectoryKeyframe'];
+export type SolverWorkerSample = components['schemas']['SolverWorkerSample'];
+export type SolverBrickEnergySample = components['schemas']['SolverBrickEnergySample'];
+export type SolverFrustrationTransfer = components['schemas']['SolverFrustrationTransfer'];
 
 export type EvidenceSourceKind = 'source_static' | 'compiled_artifact' | 'runtime_capture';
 export type EpistemicKind =

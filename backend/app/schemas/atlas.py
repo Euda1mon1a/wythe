@@ -854,6 +854,8 @@ class UiFocusStatePayload(StrictSchema):
     hub_focus_id: str | None = Field(default=None, max_length=200)
     z_wythe_slice: str = Field(default="all", max_length=24)
     zoom_stratum: Literal[1, 2, 3] = 1
+    solver_interior: bool = False
+    solver_step: int = Field(default=0, ge=0, le=512)
     chronicle_timeline_id: str | None = Field(default=None, max_length=64)
     chronicle_phase_index: int | None = Field(default=None, ge=0, le=64)
     active_trace_route: str | None = Field(default=None, max_length=200)
@@ -875,11 +877,11 @@ class UiFocusStatePayload(StrictSchema):
             value, field_name="chronicle_timeline_id", allow_empty=True, reject_coords=True
         )
 
-    @field_validator("chronicle_phase_index", mode="before")
+    @field_validator("chronicle_phase_index", "solver_step", mode="before")
     @classmethod
-    def _reject_bool_ui_focus_phase(cls, value: Any) -> Any:
+    def _reject_bool_ui_focus_phase(cls, value: Any, info: Any) -> Any:
         if value is True or value is False:
-            raise ValueError("`chronicle_phase_index` must be an integer, not boolean.")
+            raise ValueError(f"`{info.field_name}` must be an integer, not boolean.")
         return value
 
 
@@ -943,6 +945,8 @@ class UiFocusExplainRead(StrictSchema):
     hub_focus_id: str | None = None
     z_wythe_slice: str = "all"
     zoom_stratum: Literal[1, 2, 3] = 1
+    solver_interior: bool = False
+    solver_step: int = 0
     chronicle_timeline_id: str | None = None
     chronicle_phase_index: int | None = None
     visible_node_count: int = 0
@@ -1486,6 +1490,8 @@ class TourKeyframe(StrictSchema):
     reset_filters: bool = False
     z_wythe_slice: ZWytheSliceChoice | None = None
     zoom_stratum: Literal[1, 2, 3] = 1
+    solver_interior: bool | None = None
+    solver_step: int | None = Field(default=None, ge=0, le=512)
     framing_preset: FramingPreset = "iso_overview"
     caption: str = Field(default="", max_length=400)
 
@@ -1523,12 +1529,105 @@ class TourKeyframe(StrictSchema):
             return value
         return validate_semantic_atlas_id(value, field_name=str(info.field_name))
 
-    @field_validator("step_index", "zoom_stratum", "neighborhood_hops", mode="before")
+    @field_validator("step_index", "zoom_stratum", "neighborhood_hops", "solver_step", mode="before")
     @classmethod
     def _reject_bool_int(cls, value: Any, info: Any) -> Any:
         if value is True or value is False:
             raise ValueError(f"`{info.field_name}` must be an integer, not boolean.")
         return value
+
+
+class SolverWorkerSample(StrictSchema):
+    worker: str = Field(min_length=1, max_length=80)
+    role: str = Field(default="portfolio", max_length=48)
+    incumbents_found: int = Field(default=0, ge=0, le=1_000_000)
+    bound_tightenings: int = Field(default=0, ge=0, le=1_000_000)
+    share_ratio: float = Field(default=0.0, ge=0.0, le=1.0)
+    accepted_moves: int | None = Field(default=None, ge=0, le=10_000_000)
+    trial_moves: int | None = Field(default=None, ge=0, le=10_000_000)
+    conflicts_hz: float | None = Field(default=None, ge=0.0, le=1e9)
+
+    @field_validator("worker", "role", mode="before")
+    @classmethod
+    def _clean_worker_text(cls, value: Any, info: Any) -> Any:
+        if not isinstance(value, str):
+            return value
+        return sanitize_viewport_plain_text(value, field_name=str(info.field_name))
+
+
+class SolverBrickEnergySample(StrictSchema):
+    brick_id: str = Field(min_length=1, max_length=120)
+    label: str = Field(min_length=1, max_length=140)
+    node_id: str | None = Field(default=None, max_length=200)
+    energy: float = 0.0
+    normalized_heat: float = Field(default=0.0, ge=0.0, le=1.0)
+    delta_energy: float = 0.0
+    macro_spin: float = Field(default=0.0, ge=-1.0, le=1.0)
+    soft_slack_violation: float = Field(default=0.0, ge=0.0)
+
+    @field_validator("label", mode="before")
+    @classmethod
+    def _clean_brick_label(cls, value: Any) -> Any:
+        if not isinstance(value, str):
+            return value
+        return sanitize_viewport_plain_text(value, field_name="label")
+
+
+class SolverFrustrationTransfer(StrictSchema):
+    from_brick_id: str = Field(min_length=1, max_length=120)
+    to_brick_id: str = Field(min_length=1, max_length=120)
+    delta_from: float = Field(le=0.0)
+    delta_to: float = Field(ge=0.0)
+    coupling_weight: float = Field(default=1.0, ge=0.0, le=1e6)
+
+
+class SolverTrajectoryKeyframe(StrictSchema):
+    step_index: int = Field(ge=0, le=512)
+    event_kind: Literal["search_start", "incumbent", "bound_tightening", "optimal_proof", "halt"]
+    wall_time_sec: float = Field(ge=0.0, le=604800.0)
+    recorded_clock_label: str = Field(default="0.00s", max_length=48)
+    worker: str = Field(default="portfolio", max_length=80)
+    incumbent_objective: float | None = None
+    best_bound: float | None = None
+    gap_abs: float | None = Field(default=None, ge=0.0)
+    gap_ratio: float | None = Field(default=None, ge=0.0)
+    schedule_moved: bool = False
+    basin_u: float = Field(default=0.0, ge=-1.0, le=1.0)
+    basin_v: float = Field(default=0.0, ge=-1.0, le=1.0)
+    energy_level: float = Field(default=0.5, ge=0.0, le=1.0)
+    caption: str = Field(default="", max_length=320)
+
+    @field_validator("recorded_clock_label", "worker", "caption", mode="before")
+    @classmethod
+    def _clean_kf_text(cls, value: Any, info: Any) -> Any:
+        if not isinstance(value, str):
+            return value
+        return sanitize_viewport_plain_text(value, field_name=str(info.field_name))
+
+
+class SolverInteriorTelemetry(StrictSchema):
+    telemetry_tier: Literal["stock_log", "python_callback", "cpp_instrumentation"] = "stock_log"
+    optimization_direction: Literal["maximize", "minimize", "unknown"] = "unknown"
+    status: str = Field(default="UNKNOWN", max_length=40)
+    model_name: str = Field(default="", max_length=120)
+    workers_configured: int | None = Field(default=None, ge=1, le=2048)
+    best_objective: float | None = None
+    best_bound: float | None = None
+    optimal_proved: bool = False
+    automated_security_audit: Literal[False] = False
+    workers: list[SolverWorkerSample] = Field(default_factory=list, max_length=32)
+    bricks: list[SolverBrickEnergySample] = Field(default_factory=list, max_length=64)
+    frustration_transfers: list[SolverFrustrationTransfer] = Field(
+        default_factory=list, max_length=48
+    )
+    keyframes: list[SolverTrajectoryKeyframe] = Field(default_factory=list, max_length=256)
+
+    @field_validator("status", "model_name", mode="before")
+    @classmethod
+    def _clean_interior_text(cls, value: Any, info: Any) -> Any:
+        if not isinstance(value, str):
+            return value
+        return sanitize_viewport_plain_text(value, field_name=str(info.field_name))
 
 
 class ChronicleFrame(StrictSchema):
@@ -1549,6 +1648,7 @@ class ChronicleFrame(StrictSchema):
     ) = None
     observed_at_label: str | None = Field(default=None, max_length=64)
     last_improvement_sec: float | None = Field(default=None, ge=0.0, le=604800.0)
+    solver_telemetry: SolverInteriorTelemetry | None = None
 
     @field_validator("phase_key", mode="before")
     @classmethod
@@ -1785,6 +1885,8 @@ class ViewportCommand(StrictSchema):
     reset_filters: bool = False
     z_wythe_slice: ZWytheSliceChoice | None = None
     zoom_stratum: Literal[1, 2, 3] = 1
+    solver_interior: bool | None = None
+    solver_step: int | None = Field(default=None, ge=0, le=512)
     framing_preset: FramingPreset = "iso_overview"
     caption: str = Field(default="", max_length=400)
     tour_keyframes: list[TourKeyframe] = Field(default_factory=list, max_length=32)
@@ -1813,7 +1915,7 @@ class ViewportCommand(StrictSchema):
             return value
         return _clean_strict_identifier(value, field_name=str(info.field_name), allow_empty=True)
 
-    @field_validator("zoom_stratum", "neighborhood_hops", mode="before")
+    @field_validator("zoom_stratum", "neighborhood_hops", "solver_step", mode="before")
     @classmethod
     def _reject_bool_zoom_stratum(cls, value: Any, info: Any) -> Any:
         if value is True or value is False:

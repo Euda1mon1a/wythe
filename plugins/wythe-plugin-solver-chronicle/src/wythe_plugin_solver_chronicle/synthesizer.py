@@ -612,6 +612,7 @@ def _build_tail_three_frames(
             else None
         ),
         last_improvement_sec=session.last_incumbent_walltime if session else None,
+        solver_telemetry=_build_optional_telemetry(session=session, ast_profile=ast_profile),
     )
 
     # Phase 4: [5.Persist] Post-Solve Validation & Status Persistence
@@ -715,6 +716,38 @@ def _build_tail_three_frames(
     return [f3, f4, f5]
 
 
+def _build_optional_telemetry(
+    *,
+    session: ParsedSolverSession | None,
+    ast_profile: RepoSolverAstProfile | None,
+) -> Any | None:
+    if session is None or not (
+        session.search_started
+        or session.incumbents
+        or session.bound_updates
+        or session.telemetry_events
+    ):
+        return None
+    try:
+        from wythe_plugin_solver_telemetry.ortools_hooks import (
+            ParsedTelemetryBundle,
+            parse_telemetry_jsonl_lines,
+        )
+        from wythe_plugin_solver_telemetry.trajectory import build_solver_interior_telemetry
+    except ImportError:
+        return None
+    bundle = (
+        parse_telemetry_jsonl_lines(session.telemetry_events)
+        if session.telemetry_events
+        else ParsedTelemetryBundle()
+    )
+    return build_solver_interior_telemetry(
+        session=session,
+        ast_profile=ast_profile,
+        telemetry_bundle=bundle,
+    )
+
+
 def build_chronicle_viewport_command(
     synthesis: ChronicleSynthesisResult,
     *,
@@ -804,6 +837,7 @@ def synthesize_solver_kit_chronicle(
         halted=forensics.halted,
         halt_reason=clean_halt,
         clean_plain_fn=_clean_plain,
+        ast_profile=resolved_ast,
     )
     if is_live_stream and input_mode == "log_replay":
         input_mode = "live_stream"

@@ -101,6 +101,12 @@ FIRST_PARTY_PLUGINS: tuple[FirstPartyPlugin, ...] = (
         "Deep zoom into C++ and Protobuf solver-engine internals.",
     ),
     FirstPartyPlugin(
+        "solver-telemetry",
+        "solver-telemetry",
+        "wythe-plugin-solver-telemetry",
+        "3-tier CP-SAT, LNS frustration, and Ising/Hopfield Z=2 solver-interior telemetry.",
+    ),
+    FirstPartyPlugin(
         "wiretap",
         "wiretap",
         "wythe-plugin-wiretap",
