@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import hashlib
+import importlib.metadata
 import json
 import os
 import re
@@ -25,6 +26,8 @@ from sqlalchemy.orm import Session
 
 import app as _app_pkg
 from app.adapters.plugin_registry import (
+    ENTRY_POINT_GROUP,
+    configured_disabled_plugins,
     discover_plugins,
     get_active_stratum_artifacts,
     run_stratum_expand_plugins,
@@ -97,6 +100,11 @@ _INITIALIZED_DB_INODES: set[tuple[str, int]] = set()
 _SCAN_REUSE_CACHE: OrderedDict[tuple[object, ...], TruthAtlasReport] = OrderedDict()
 _SCAN_CACHE_STATS: dict[str, int] = {"hits": 0, "misses": 0}
 _ANALYZER_FILE_HASH_CACHE: dict[tuple[str, int, int], str] = {}
+_PLUGIN_DISCOVERY_CACHE: OrderedDict[
+    tuple[object, ...],
+    tuple[tuple[tuple[str, str, str, str], ...], tuple[tuple[str, Path], ...]],
+] = OrderedDict()
+_PLUGIN_DISCOVERY_CACHE_MAX: Final[int] = 32
 _REPORT_TREE_SHA_BY_DIGEST: OrderedDict[tuple[str, str], str] = OrderedDict()
 
 
@@ -129,6 +137,8 @@ def get_scan_cache_stats() -> dict[str, int]:
 def clear_scan_reuse_cache() -> None:
     with _INVESTIGATION_LOCK:
         _SCAN_REUSE_CACHE.clear()
+        _PLUGIN_DISCOVERY_CACHE.clear()
+        _ANALYZER_FILE_HASH_CACHE.clear()
         _SCAN_CACHE_STATS["hits"] = 0
         _SCAN_CACHE_STATS["misses"] = 0
 
@@ -743,35 +753,59 @@ def _hash_file_cached(fpath: Path) -> str:
     return digest
 
 
-def _compute_analyzer_contract_signature(
-    allow_local_plugins: bool = False,
-    local_plugin_modules: Sequence[str] | None = None,
+def _entry_points_contract_signature() -> tuple[tuple[str, str, str | None], ...]:
+    eps = list(importlib.metadata.entry_points(group=ENTRY_POINT_GROUP))
+    rows: list[tuple[str, str, str | None]] = []
+    for ep in eps:
+        dist = getattr(ep, "dist", None)
+        ver = getattr(dist, "version", None) if dist is not None else None
+        rows.append(
+            (
+                str(getattr(ep, "name", "")),
+                str(getattr(ep, "value", "")),
+                str(ver) if ver is not None else None,
+            )
+        )
+    rows.sort()
+    return tuple(rows)
+
+
+def _discover_analyzer_plugins_cached(
     *,
-    repo_root: Path | None = None,
-) -> tuple[object, ...]:
-    app_dir = Path(__file__).resolve().parents[1]
-    labeled_files: dict[str, Path] = {
-        "services/scanner_service.py": app_dir / "services" / "scanner_service.py",
-        "services/governance_service.py": app_dir / "services" / "governance_service.py",
-        "services/gate_service.py": app_dir / "services" / "gate_service.py",
-        "services/ruling_metadata.py": app_dir / "services" / "ruling_metadata.py",
-        "services/stratum_service.py": app_dir / "services" / "stratum_service.py",
-        "services/portable_config_service.py": app_dir / "services" / "portable_config_service.py",
-    }
-    adapters_dir = app_dir / "adapters"
-    if adapters_dir.is_dir():
-        for ap in sorted(adapters_dir.glob("*.py")):
-            labeled_files[f"adapters/{ap.name}"] = ap
-    for lpm in local_plugin_modules or ():
-        mod_part = str(lpm).partition(":")[0].strip()
-        if mod_part.endswith(".py") or "/" in mod_part or "\\" in mod_part:
-            labeled_files[f"local_plugin:{mod_part}"] = Path(mod_part)
+    repo_root: Path | None,
+    allow_local_plugins: bool,
+    local_plugin_modules: Sequence[str] | None,
+) -> tuple[tuple[tuple[str, str, str, str], ...], tuple[tuple[str, Path], ...]]:
+    resolved_root = str(repo_root.resolve()) if repo_root is not None else ""
+    local_mods = tuple(local_plugin_modules or ())
+    disabled = tuple(sorted(configured_disabled_plugins()))
+    try:
+        cwd_str = os.getcwd()
+    except OSError:
+        cwd_str = ""
+    cache_key: tuple[object, ...] = (
+        str(getattr(_app_pkg, "__version__", "")),
+        resolved_root,
+        bool(allow_local_plugins),
+        local_mods,
+        disabled,
+        tuple(sys.path),
+        cwd_str,
+        _entry_points_contract_signature(),
+        id(discover_plugins),
+    )
+    with _INVESTIGATION_LOCK:
+        cached = _PLUGIN_DISCOVERY_CACHE.get(cache_key)
+        if cached is not None:
+            _PLUGIN_DISCOVERY_CACHE.move_to_end(cache_key)
+            return cached
 
     plugins = discover_plugins(
         repo_root=repo_root,
         allow_local_plugins=allow_local_plugins,
         local_plugin_modules=local_plugin_modules,
     )
+    plugin_files: dict[str, Path] = {}
     seen_pkgs: set[str] = set()
     for p in plugins:
         objs = (
@@ -798,13 +832,56 @@ def _compute_analyzer_contract_signature(
                 pkg_dir = Path(pkg_file).resolve().parent
                 if pkg_dir.is_dir():
                     for pp in sorted(pkg_dir.glob("*.py")):
-                        labeled_files[f"plugin:{top_pkg}/{pp.name}"] = pp
+                        plugin_files[f"plugin:{top_pkg}/{pp.name}"] = pp
                     continue
             mod_obj = sys.modules.get(mod_name)
             mod_file = getattr(mod_obj, "__file__", None) if mod_obj is not None else None
             if mod_file and str(mod_file).endswith(".py"):
                 mp = Path(mod_file)
-                labeled_files[f"plugin:{mod_name}/{mp.name}"] = mp
+                plugin_files[f"plugin:{mod_name}/{mp.name}"] = mp
+
+    result = (
+        tuple((p.name, p.version, p.kind, p.origin) for p in plugins),
+        tuple(plugin_files.items()),
+    )
+    with _INVESTIGATION_LOCK:
+        _PLUGIN_DISCOVERY_CACHE[cache_key] = result
+        while len(_PLUGIN_DISCOVERY_CACHE) > _PLUGIN_DISCOVERY_CACHE_MAX:
+            _PLUGIN_DISCOVERY_CACHE.popitem(last=False)
+    return result
+
+
+def _compute_analyzer_contract_signature(
+    allow_local_plugins: bool = False,
+    local_plugin_modules: Sequence[str] | None = None,
+    *,
+    repo_root: Path | None = None,
+) -> tuple[object, ...]:
+    app_dir = Path(__file__).resolve().parents[1]
+    labeled_files: dict[str, Path] = {
+        "services/scanner_service.py": app_dir / "services" / "scanner_service.py",
+        "services/governance_service.py": app_dir / "services" / "governance_service.py",
+        "services/gate_service.py": app_dir / "services" / "gate_service.py",
+        "services/ruling_metadata.py": app_dir / "services" / "ruling_metadata.py",
+        "services/stratum_service.py": app_dir / "services" / "stratum_service.py",
+        "services/portable_config_service.py": app_dir / "services" / "portable_config_service.py",
+    }
+    adapters_dir = app_dir / "adapters"
+    if adapters_dir.is_dir():
+        for ap in sorted(adapters_dir.glob("*.py")):
+            labeled_files[f"adapters/{ap.name}"] = ap
+    for lpm in local_plugin_modules or ():
+        mod_part = str(lpm).partition(":")[0].strip()
+        if mod_part.endswith(".py") or "/" in mod_part or "\\" in mod_part:
+            labeled_files[f"local_plugin:{mod_part}"] = Path(mod_part)
+
+    plugin_meta, plugin_files = _discover_analyzer_plugins_cached(
+        repo_root=repo_root,
+        allow_local_plugins=allow_local_plugins,
+        local_plugin_modules=local_plugin_modules,
+    )
+    for label, ppath in plugin_files:
+        labeled_files[label] = ppath
 
     h = hashlib.sha256()
     for label in sorted(labeled_files):
@@ -812,7 +889,7 @@ def _compute_analyzer_contract_signature(
     return (
         str(getattr(_app_pkg, "__version__", "")),
         h.hexdigest(),
-        tuple((p.name, p.version, p.kind, p.origin) for p in plugins),
+        plugin_meta,
         bool(allow_local_plugins),
         tuple(local_plugin_modules or ()),
     )
@@ -1060,6 +1137,18 @@ def record_persisted_snapshot_stamp(
         return
 
 
+def _has_strict_sensitive_governance(gov_sig: tuple[object, ...]) -> bool:
+    """True when rulings or target overrides/allowlists can make strict vs relaxed findings differ."""
+    if len(gov_sig) < 6:
+        return True
+    if gov_sig[3]:
+        return True
+    target_ov_sig = gov_sig[5]
+    if isinstance(target_ov_sig, (tuple, list)):
+        return any(bool(item) for item in target_ov_sig)
+    return bool(target_ov_sig)
+
+
 def _try_hydrate_persisted_snapshot(
     session: Session,
     target: TargetProject,
@@ -1070,6 +1159,7 @@ def _try_hydrate_persisted_snapshot(
     max_mtime_ns: int = 0,
     active_artifacts: tuple[object, ...] = (),
     cache_key: tuple[object, ...],
+    fallback_cache_key: tuple[object, ...] | None = None,
 ) -> TruthAtlasReport | None:
     """Hydrate latest SQLite `ScanSnapshot` ONLY when its exact versioned analyzer & input stamp matches."""
     _ = (is_git, max_mtime_ns, active_artifacts)
@@ -1100,8 +1190,9 @@ def _try_hydrate_persisted_snapshot(
     ):
         return None
 
-    state_key = cache_key
-    key_sha = _hash_scan_cache_key(state_key)
+    allowed_shas = {_hash_scan_cache_key(cache_key)}
+    if fallback_cache_key is not None:
+        allowed_shas.add(_hash_scan_cache_key(fallback_cache_key))
     db_id = _session_db_identity(session)
     stamp_row: tuple[Any, ...] | None = None
     try:
@@ -1122,7 +1213,7 @@ def _try_hydrate_persisted_snapshot(
         return None
 
     st_tid, st_digest, st_key_sha = int(stamp_row[0]), str(stamp_row[1]), str(stamp_row[2])
-    if st_tid != target.id or st_digest != snap.content_digest or st_key_sha != key_sha:
+    if st_tid != target.id or st_digest != snap.content_digest or st_key_sha not in allowed_shas:
         return None
 
     st_tree = str(stamp_row[3] or cache_key[8])
@@ -1155,6 +1246,19 @@ def get_or_run_cached_scan(
         active_artifacts,
         analyzer_sig=analyzer_sig,
     )
+    strict_fallback_key = (
+        _build_scan_cache_key(
+            target,
+            repo_root,
+            True,
+            gov_sig,
+            tree_sha,
+            active_artifacts,
+            analyzer_sig=analyzer_sig,
+        )
+        if not strict_gate and not _has_strict_sensitive_governance(gov_sig)
+        else None
+    )
     has_live_port_probe = any(k == "probe_local_ports" for k, _ in active_artifacts)
     if not force_rescan and not has_live_port_probe:
         with _INVESTIGATION_LOCK:
@@ -1163,6 +1267,28 @@ def get_or_run_cached_scan(
                 _SCAN_REUSE_CACHE.move_to_end(cache_key)
                 _SCAN_CACHE_STATS["hits"] += 1
                 return hit.model_copy(deep=True)
+            strict_hit = (
+                _SCAN_REUSE_CACHE.get(strict_fallback_key)
+                if strict_fallback_key is not None
+                else None
+            )
+        if strict_hit is not None:
+            db_ratchets = (
+                {rb.rule_code: rb.max_allowed_count for rb in list_ratchet_baselines(session, target.id)}
+                if target.id
+                else {}
+            )
+            rebound = _rebind_persisted_gate_mode(
+                strict_hit.model_copy(deep=True),
+                strict_gate=False,
+                baselines=db_ratchets,
+            )
+            with _INVESTIGATION_LOCK:
+                _SCAN_REUSE_CACHE[cache_key] = rebound.model_copy(deep=True)
+                while len(_SCAN_REUSE_CACHE) > _SCAN_CACHE_MAX:
+                    _SCAN_REUSE_CACHE.popitem(last=False)
+                _SCAN_CACHE_STATS["hits"] += 1
+            return rebound
         hydrated = _try_hydrate_persisted_snapshot(
             session,
             target,
@@ -1170,6 +1296,7 @@ def get_or_run_cached_scan(
             strict_gate=strict_gate,
             active_artifacts=active_artifacts,
             cache_key=cache_key,
+            fallback_cache_key=strict_fallback_key,
         )
         if hydrated is not None:
             with _INVESTIGATION_LOCK:
