@@ -23,6 +23,9 @@ uvx "wythe[treesitter]" serve /path/to/repo --host 127.0.0.1 --port 8780
   - `PASS`: Blocking rules have `0` violations above active ratchet ceilings, and all active stack tiers are covered.
   - `FAIL`: At least one enabled blocking rule exceeds `0` (in `--strict` mode) or exceeds its `.wythe/governance.json` ratchet ceiling.
   - `INCOMPLETE`: `coverage_complete=False` (for example `no-truth` or `no-manipulator` placeholder tiers on unsupported persistence or frontend-only scans, an un-reconstructable diff base, or an installed plugin that the trust check blocked). `INCOMPLETE` never masquerades as `PASS` and exits with code `2` in CLI gate/diff runs.
+- **Scan Snapshot Hydration (`GET` vs. `POST /api/v1/scans/{slug}`):**
+  - `GET /api/v1/scans/{slug}` (`?strict=false|true`) is **strictly read-only** (passing `?persist=true` returns HTTP `400`). It serves from the in-process LRU scan cache (`get_or_run_cached_scan`) or, after a server restart, hydrates the latest persisted SQLite `ScanSnapshot` (`_try_hydrate_persisted_snapshot`) whenever the repository tree fingerprint, governance/ruling/ratchet state, companion artifact state, Wythe version, and active plugin signature match (`strict=false` also reuses a matching `strict=true` cache or persisted snapshot and rebinds gate verdicts/ratchets without rescanning). It runs an ephemeral in-memory scan (`persist_snapshot=False`) only when inputs or analyzer contracts diverge.
+  - `POST /api/v1/scans/{slug}` (`?strict=false|true`) runs a fresh scan and **seals** an immutable `ScanSnapshot` row (plus its cache-stamp key) in SQLite so `/api/v1/scans/{slug}/history` and `/compare` record the revision.
 
 ---
 
@@ -287,6 +290,84 @@ wythe security ownership /path/to/repo \
   - `wythe export-openlineage /path/to/repo [--profile auto] [--out openlineage.json]` (plus `GET /api/v1/scans/{slug}/openlineage`, MCP `wythe_openlineage`, and the Governance **Export OpenLineage** button) exports Tier-1 datasets and Tier-2 jobs as OpenLineage static JSON.
   - `wythe security companion /path/to/repo [--trivy-report FILE] [--syft-sbom FILE] [--json FILE]` (or `wythe scan ... --companion-out FILE`) correlates static blueprint findings with read-only `Syft` SBOM and `Trivy` CVE/SARIF artifacts.
   - **MCP:** Connect coding agents directly to `http://127.0.0.1:8780/api/v1/mcp` (Streamable HTTP) or `wythe mcp` (stdio).
+
+---
+
+## 8. Solver Chronicles, Declarative Solver Kits & `Z=2` Solver Interior
+
+When the optional `wythe-plugin-solver-chronicle` and `wythe-plugin-solver-telemetry` companion packages are installed, Wythe tails or replays solver runs passively without executing target code or modifying `Z=0` scan digests.
+
+### Declarative Solver Kit JSON Schema (`--kit`)
+
+Pass `--kit <stage-map.json>` (or `--stage-map`) to map an ordered domain pipeline onto scanned `TruthAtlasReport` nodes and edges:
+
+- **Top-level keys:** `kit_name` (string, max 80 chars; defaults to single-map key or file stem), `action_label` (string, max 120 chars; defaults to `"Follow a solve"`), optional `summary` (max 300 chars), and `stages` (1–32 stage objects; or one named object wrapping `stages`).
+- **Stage object fields:**
+  - `stage_id` (validated semantic ID, max 64 chars), `label` (max 120 chars), `tier` (`"truth"` | `"manipulate"` | `"display"`, default `"manipulate"`), and optional `summary` (max 380 chars).
+  - **Atlas binding hints** (resolves up to 80 nodes and 120 edges per stage): `source_paths`, `symbol_hints` (matched against node IDs, labels, summaries, and `edge.symbol_links`), `truth_tables` (matched against Tier-1 `truth` nodes), `route_hints` (matched against `http_paths` / labels), plus optional `focus_node_ids`, `highlight_edge_ids`, and `edge_kinds`.
+  - **Runtime matching & roles:** `log_markers` (case-insensitive matchers supporting `%d` integer tokens, `%s` non-newline tokens, and `re:<regex>` patterns), `otel_span_names` (case-insensitive span-name substrings, alongside explicit `wythe.stage == stage_id` span attributes), `verifies_stage` (boolean marking a post-solve validation stage), and `is_solver_stage` (boolean; auto-inferred when `log_markers` contain `cp-sat`/`solver` or `label` contains `solver`).
+
+```json
+{
+  "kit_name": "dispatch-kit",
+  "action_label": "Follow a solve",
+  "stages": [
+    {
+      "stage_id": "load",
+      "label": "Load dispatch slots",
+      "tier": "truth",
+      "truth_tables": ["dispatch_slots"],
+      "log_markers": ["Loaded %d dispatch slots", "re:hydrated\\s+%d+\\s+rules"]
+    },
+    {
+      "stage_id": "solve",
+      "label": "CP-SAT dispatch solve",
+      "tier": "manipulate",
+      "source_paths": ["backend/app/solvers/route_solver.py"],
+      "symbol_hints": ["solve_dispatch"],
+      "log_markers": ["Starting CP-SAT solver", "Loaded %s profile"],
+      "otel_span_names": ["solve_dispatch"],
+      "is_solver_stage": true,
+      "verifies_stage": true
+    },
+    {
+      "stage_id": "publish",
+      "label": "Return dispatch result",
+      "tier": "display",
+      "route_hints": ["/api/v1/dispatch"]
+    }
+  ]
+}
+```
+
+### `wythe watch-solver` CLI
+
+```bash
+wythe watch-solver /path/to/repo \
+  --kit artifacts/kit.json \
+  --log artifacts/solve.log \
+  --follow \
+  --telemetry-jsonl artifacts/telemetry.jsonl \
+  --otel-trace artifacts/otel.json \
+  --trace-id 0123456789abcdef0123456789abcdef \
+  --run-id run-A \
+  --jaeger-url <jaeger-base-url> \
+  --publish-viewport \
+  --server-url <wythe-server-url>
+```
+
+- **Log & artifact modes:** Read a repository-contained `--log <path>` or `--stdin` (pass `--allow-external-artifacts` for regular non-symlink files outside the repo root). Default `--once` replays offline; `--follow` tails live streams until a terminal status with a complete summary (bounded optionally by `--follow-timeout` or `--max-follow-seconds`). Attach `--cp-model-proto` and `--cp-solver-response` for static/response forensics.
+- **Kit, OTel & Viewport flags:** `--kit` binds pipeline stages; `--telemetry-jsonl` attaches Tier 2/3 JSONL snapshots; `--otel-trace` with `--trace-id` / `--run-id` and `--jaeger-url` (or `WYTHE_JAEGER_URL`) correlates and redacts spans; `--publish-viewport` emits SSE `ViewportCommand` updates to `--server-url` / `WYTHE_SERVER_URL` (`<wythe-server-url>`; pass `--allow-remote-viewport` for non-loopback/non-private hosts), with optional `--timeline-id`, `--phase-index`, `--session-id`, and `--json`. See [solver-chronicle README](../plugins/wythe-plugin-solver-chronicle/README.md) for the complete flag and OTel attribute reference.
+
+### `Z=2` Solver Interior, Pacing & Epistemic Tiers
+
+- **URL Hash Permalink & Readback:** `#target=<slug>&...&chronicle=<id>&phase=<idx>&interior=1&sstep=<n>` opens `Z=2 Solver Interior` directly inside `StratifiedScene3D` at the 0-based `SolverTrajectoryKeyframe` index `sstep` (`0..512`; `phase` is `0..64`). `GET`/`POST /api/v1/ui-focus` mirrors `solver_interior` and `solver_step` for 1:1 agent readback.
+- **Slow-Motion Pacing & Source Provenance:** The `Z=2` HUD provides `1x` (real-time), `0.25x` (default slow-mo), and `0.1x` (10x slow-mo) playback speeds, scaling clamped inter-keyframe `wall_time_sec` intervals (`[180ms, 2200ms] / speed`, or `900ms / speed` for a single step). Each keyframe carries `source_line` (1-based line number) and `source_label` (for example `line 4: #1 0.12s best:100 via quick_restart`), displayed in both `StratifiedScene3D` and `AccessibleIndexView`. Pure `#Bound` tightenings and `optimal_proof` steps keep the best incumbent stationary (`schedule_moved: false`) while orienting the dual bound slab as a `maximize` ceiling or `minimize` floor.
+- **Epistemic Telemetry Tiers (`telemetry_tier`, `automated_security_audit: false`):**
+  - `stock_log` (Tier 1): Parses unmodified `log_search_progress=true` CP-SAT logs for incumbent, bound, and portfolio worker trajectories. Epistemically strict: `bricks` is always `[]` (`0` rule bricks synthesized), and `changed_choices`, `forced_ripples`, and `frustration_transfers` remain empty.
+  - `python_callback` (Tier 2): Consumes callback JSONL (`--telemetry-jsonl` or inline JSONL) to attach per-keyframe `changed_choices`, `forced_ripples`, constraint-brick `bricks` energy/delta/soft-slack heat, LNS acceptance counts, and `frustration_transfers` ($\Delta E_A \le 0 \land \Delta E_B \ge 0$) tradeoff arcs.
+  - `cpp_instrumentation` (Tier 3): Consumes C++ heartbeat JSONL adding `conflicts_hz`, `branches_hz`, and per-brick Ising/Hopfield `macro_spin` ($\in [-1, +1]$) telemetry. See [solver-telemetry README](../plugins/wythe-plugin-solver-telemetry/README.md) for the JSONL schema.
+
 - **Architecture & Security References:**
   - [Containers, Security Workflows & Plugin Architecture](architecture/containers-security-and-plugins.md) — `Dockerfile`/`.dockerignore`/`.docker/`, Compose, and Kubernetes manifest lineage (`$(VAR_NAME)` vs. `$VAR`), `Syft`+`Trivy` Blue/Red/Purple CI handoffs, `wythe.plugins`, and `tach.toml` (`MANIP-006`) + OpenLineage bridges.
   - [Ecosystem Reference & Positioning](architecture/ecosystem-and-positioning.md) — Comparison across layer linters, schema engines, SAST/runtime tracers, container scanners, and enterprise catalogs.
