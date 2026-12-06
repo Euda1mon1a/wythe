@@ -521,3 +521,55 @@ def test_87_get_scan_hits_cache_and_invalidates_on_repo_edit(
         assert after_edit.status_code == 200
         assert scan_calls == calls_before_hydrate + 1
         assert after_edit.json()["content_digest"] != first.json()["content_digest"]
+
+
+def test_87_analyzer_contract_signature_memoizes_and_invalidates(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    import app as app_pkg
+
+    repo = _make_repo(tmp_path / "memo_sig_repo")
+    discover_calls = 0
+    orig_discover = investigation_service.discover_plugins
+
+    def _counted_discover(*args: Any, **kwargs: Any) -> Any:
+        nonlocal discover_calls
+        discover_calls += 1
+        return orig_discover(*args, **kwargs)
+
+    monkeypatch.setattr(investigation_service, "discover_plugins", _counted_discover)
+    clear_scan_reuse_cache()
+
+    sig1 = investigation_service._compute_analyzer_contract_signature(repo_root=repo)
+    sig2 = investigation_service._compute_analyzer_contract_signature(repo_root=repo)
+    assert sig1 == sig2
+    assert discover_calls == 1
+
+    # clear_scan_reuse_cache() clears memoized plugin discovery.
+    clear_scan_reuse_cache()
+    sig3 = investigation_service._compute_analyzer_contract_signature(repo_root=repo)
+    assert sig3 == sig1
+    assert discover_calls == 2
+
+    # app.__version__ change busts cache & updates signature.
+    monkeypatch.setattr(app_pkg, "__version__", "99.0.0-test")
+    sig_ver = investigation_service._compute_analyzer_contract_signature(repo_root=repo)
+    assert sig_ver[0] == "99.0.0-test"
+    assert discover_calls == 3
+
+    # WYTHE_DISABLED_PLUGINS (configured_disabled_plugins()) busts cache.
+    monkeypatch.setenv("WYTHE_DISABLED_PLUGINS", "solver-telemetry")
+    investigation_service._compute_analyzer_contract_signature(repo_root=repo)
+    assert discover_calls == 4
+
+    # allow_local_plugins / local_plugin_modules change busts cache.
+    mod_file = repo / "local_plug.py"
+    mod_file.write_text("WYTHE_PLUGIN = []\n", encoding="utf-8")
+    sig_loc = investigation_service._compute_analyzer_contract_signature(
+        allow_local_plugins=True,
+        local_plugin_modules=[str(mod_file)],
+        repo_root=repo,
+    )
+    assert sig_loc[3] is True
+    assert discover_calls == 5
