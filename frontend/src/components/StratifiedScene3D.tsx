@@ -2461,44 +2461,54 @@ export function StratifiedScene3D({
                             Stock console log: incumbent &amp; bound trajectory only (0 rule bricks synthesized).
                           </div>
                         ) : comp.hasTier2Details && (
-                          <div className={`space-y-1 border-t pt-1 text-[9px] ${isLight ? 'border-[#cbd5e1]' : 'border-slate-700/40'}`}>
+                          <div className={`space-y-0.5 border-t pt-1 text-[9px] ${isLight ? 'border-[#cbd5e1]' : 'border-slate-700/40'}`}>
                             {comp.changedChoices.length > 0 && (
-                              <div className="flex flex-wrap gap-1">
+                              <div className="flex flex-wrap items-center gap-1">
                                 <span className={`font-semibold ${isLight ? 'text-[#0c4a6e]' : 'text-sky-300'}`}>Choice Δ:</span>
-                                {comp.changedChoices.slice(0, 4).map((ch, idx) => (
-                                  <span key={idx} className={`border px-1 ${isLight ? 'border-[#0284c7] bg-[#e0f2fe] text-[#0c4a6e]' : 'border-sky-500/40 bg-sky-950/60 text-sky-200'}`}>{ch}</span>
+                                {comp.changedChoices.slice(0, 2).map((ch, idx) => (
+                                  <span key={idx} title={ch} className={`max-w-[138px] truncate border px-1 ${isLight ? 'border-[#0284c7] bg-[#e0f2fe] text-[#0c4a6e]' : 'border-sky-500/40 bg-sky-950/60 text-sky-200'}`}>{ch}</span>
                                 ))}
+                                {comp.changedChoices.length > 2 && (
+                                  <span className={isLight ? 'text-[#0c4a6e]' : 'text-sky-300'}>+{comp.changedChoices.length - 2}</span>
+                                )}
                               </div>
                             )}
                             {comp.forcedRipples.length > 0 && (
-                              <div className="flex flex-wrap gap-1">
+                              <div className="flex flex-wrap items-center gap-1">
                                 <span className={`font-semibold ${isLight ? 'text-[#78350f]' : 'text-amber-300'}`}>Forced Ripples:</span>
-                                {comp.forcedRipples.slice(0, 4).map((rp, idx) => (
-                                  <span key={idx} className={`border px-1 ${isLight ? 'border-[#d97706] bg-[#fef3c7] text-[#78350f]' : 'border-amber-500/40 bg-amber-950/60 text-amber-200'}`}>{rp}</span>
+                                {comp.forcedRipples.slice(0, 2).map((rp, idx) => (
+                                  <span key={idx} title={rp} className={`max-w-[138px] truncate border px-1 ${isLight ? 'border-[#d97706] bg-[#fef3c7] text-[#78350f]' : 'border-amber-500/40 bg-amber-950/60 text-amber-200'}`}>{rp}</span>
                                 ))}
+                                {comp.forcedRipples.length > 2 && (
+                                  <span className={isLight ? 'text-[#78350f]' : 'text-amber-300'}>+{comp.forcedRipples.length - 2}</span>
+                                )}
                               </div>
                             )}
                             {comp.bricks.length > 0 && (
-                              <div className="flex flex-wrap gap-1">
+                              <div className="flex flex-wrap items-center gap-1">
                                 <span className={`font-semibold ${isLight ? 'text-[#065f46]' : 'text-emerald-300'}`}>Rule Deltas:</span>
-                                {comp.bricks.slice(0, 6).map((br) => (
+                                {comp.bricks.slice(0, 3).map((br) => (
                                   <button
                                     key={br.sample.brick_id}
                                     type="button"
+                                    title={br.label}
                                     disabled={!br.sample.node_id}
                                     onClick={() => br.sample.node_id && onSelectNode(br.sample.node_id)}
-                                    className={`border px-1 ${
+                                    className={`max-w-[148px] truncate border px-1 ${
                                       isLight ? 'border-[#64748b] bg-[#f1f5f9] text-[#0f172a]' : 'border-slate-700 bg-slate-950 text-slate-200'
                                     } ${br.sample.node_id ? 'hover:border-teal-400 cursor-pointer' : 'cursor-default'}`}
                                   >
                                     {br.label}
                                   </button>
                                 ))}
+                                {comp.bricks.length > 3 && (
+                                  <span className={isLight ? 'text-[#065f46]' : 'text-emerald-300'}>+{comp.bricks.length - 3}</span>
+                                )}
                               </div>
                             )}
                             {comp.transfers.length > 0 && (
-                              <div className={`text-[9px] ${isLight ? 'text-[#881337]' : 'text-rose-200'}`}>
-                                {comp.transfers.slice(0, 3).map((t) => `${t.transfer.from_brick_id}→${t.transfer.to_brick_id} (${t.label})`).join(' · ')}
+                              <div className={`truncate text-[9px] font-medium ${isLight ? 'text-[#881337]' : 'text-rose-200'}`} title={comp.transfers.map((t) => `${t.transfer.from_brick_id}→${t.transfer.to_brick_id} (${t.label})`).join(' · ')}>
+                                {comp.transfers.slice(0, 2).map((t) => `${t.transfer.from_brick_id}→${t.transfer.to_brick_id} (${t.label})`).join(' · ')}
                               </div>
                             )}
                           </div>

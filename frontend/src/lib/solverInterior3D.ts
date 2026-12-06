@@ -336,20 +336,20 @@ export function computeInteriorKeyframeState(
   const choiceRippleNodes: InteriorChoiceRippleNode[] = [];
   const choicePositions: Array<[number, number, number]> = [];
   const ripplePositions: Array<[number, number, number]> = [];
-  const maxChoices = changedChoices.slice(0, 5);
-  const maxRipples = forcedRipples.slice(0, 5);
+  const maxChoices = changedChoices.slice(0, 3);
+  const maxRipples = forcedRipples.slice(0, 3);
 
   maxChoices.forEach((text, i) => {
     const frac = maxChoices.length <= 1 ? 0.5 : i / (maxChoices.length - 1);
-    const angle = -0.52 + frac * 1.14;
-    const pos: [number, number, number] = [ax + Math.cos(angle) * 5.2, ay + 2.05, az + Math.sin(angle) * 5.2];
+    const angle = -0.62 + frac * 1.24;
+    const pos: [number, number, number] = [ax + Math.cos(angle) * 5.6, ay + 2.1 + i * 1.4, az + Math.sin(angle) * 5.6];
     choicePositions.push(pos);
     choiceRippleNodes.push({ kind: 'choice', text, label: `Choice Δ: ${text}`, position: pos });
   });
   maxRipples.forEach((text, j) => {
     const frac = maxRipples.length <= 1 ? 0.5 : j / (maxRipples.length - 1);
-    const angle = -0.52 + frac * 1.14;
-    const pos: [number, number, number] = [ax + Math.cos(angle) * 9.3, ay + 2.85, az + Math.sin(angle) * 9.3];
+    const angle = -0.62 + frac * 1.24;
+    const pos: [number, number, number] = [ax + Math.cos(angle) * 10.4, ay + 3.0 + j * 1.6, az + Math.sin(angle) * 10.4];
     ripplePositions.push(pos);
     choiceRippleNodes.push({ kind: 'ripple', text, label: `Forced Ripple: ${text}`, position: pos });
   });
@@ -366,49 +366,56 @@ export function computeInteriorKeyframeState(
     ripplePositions.forEach((rPos) => choiceRippleArrows.push({ from: activeBestPos, to: rPos }));
   }
 
+  const contributingWorkers = workers.filter((_, i) => {
+    const raw = workerList[i];
+    return workers[i].active || (raw?.incumbents_found ?? 0) > 0 || (raw?.bound_tightenings ?? 0) > 0;
+  });
+  const labeledWorkers = (contributingWorkers.length > 0 ? contributingWorkers : workers).slice(0, 6);
+  const labeledBricks = bricks.slice(0, 5);
+
   const boundAccentHex = isGapClosed ? '#34d399' : boundSide === 'ceiling' ? '#f59e0b' : '#06b6d4';
   const labels: InteriorPillLabelSpec[] = [
     {
       role: 'best',
       text: bestLabel,
-      position: [activeBestPos[0], activeBestPos[1] + 1.55, activeBestPos[2]],
+      position: [activeBestPos[0] - 1.5, activeBestPos[1] + 2.4, activeBestPos[2]],
       accentHex: isGapClosed ? '#34d399' : '#10b981',
       emphasis: true,
     },
     {
       role: 'bound',
       text: boundLabel,
-      position: [ax + 5.8, activeBoundY + (boundSide === 'floor' && !isGapClosed ? -1.35 : 1.35), az + 5.8],
+      position: [ax + 7.2, activeBoundY + (boundSide === 'floor' && !isGapClosed ? -2.2 : 2.2), az + 7.2],
       accentHex: boundAccentHex,
       emphasis: true,
     },
-    ...workers.map((w) => ({
+    ...labeledWorkers.map((w, idx) => ({
       role: 'worker' as const,
       text: w.label,
-      position: [w.position[0], w.position[1] + 1.45, w.position[2]] as [number, number, number],
+      position: [w.position[0], w.position[1] + 1.8 + (idx % 2) * 2.2, w.position[2]] as [number, number, number],
       accentHex: w.active ? '#facc15' : '#64748b',
       emphasis: w.active,
     })),
-    ...bricks.map((b) => ({
+    ...labeledBricks.map((b, idx) => ({
       role: 'brick' as const,
       text: b.label,
-      position: [b.position[0], ay + b.height + 1.05, b.position[2]] as [number, number, number],
+      position: [b.position[0], ay + b.height + 1.6 + (idx % 2) * 2.0, b.position[2]] as [number, number, number],
       accentHex: b.colorHex,
     })),
-    ...transfers.slice(0, 4).map((xf) => ({
+    ...transfers.slice(0, 2).map((xf, idx) => ({
       role: 'transfer' as const,
       text: xf.label,
       position: [
         (xf.from[0] + xf.to[0]) * 0.5,
-        Math.max(xf.from[1], xf.to[1]) + 2.45,
+        Math.max(xf.from[1], xf.to[1]) + 3.4 + idx * 2.1,
         (xf.from[2] + xf.to[2]) * 0.5,
       ] as [number, number, number],
       accentHex: '#f43f5e',
     })),
-    ...choiceRippleNodes.map((cr) => ({
+    ...choiceRippleNodes.map((cr, idx) => ({
       role: cr.kind,
       text: cr.label,
-      position: [cr.position[0], cr.position[1] + 1.05, cr.position[2]] as [number, number, number],
+      position: [cr.position[0], cr.position[1] + 1.45 + (idx % 2) * 1.4, cr.position[2]] as [number, number, number],
       accentHex: cr.kind === 'choice' ? '#38bdf8' : '#f59e0b',
     })),
   ];
@@ -461,20 +468,22 @@ export function createInteriorPillSprite(opts: {
   accentHex: string;
   polarity?: 'dark' | 'light';
   emphasis?: boolean;
+  compact?: boolean;
 }): THREE.Sprite | null {
   if (typeof document === 'undefined') return null;
   const canvas = document.createElement('canvas');
   const measureCtx = canvas.getContext('2d');
   if (!measureCtx) return null;
   const isLight = opts.polarity === 'light';
-  const clipped = opts.text.length > 58 ? `${opts.text.slice(0, 55)}...` : opts.text;
+  const clipped = opts.text.length > 42 ? `${opts.text.slice(0, 39)}...` : opts.text;
   const dpr = 2;
-  const fontPx = opts.emphasis ? 15 : 13;
+  const fontPx = opts.compact ? 16 : opts.emphasis ? 20 : 18;
   const fontSpec = `${opts.emphasis ? '700' : '600'} ${fontPx}px ui-monospace, SFMono-Regular, Menlo, monospace`;
   measureCtx.font = fontSpec;
   const textWidth = measureCtx.measureText(clipped).width;
-  const logicalW = Math.max(96, Math.min(480, Math.ceil(textWidth + 28)));
-  const logicalH = opts.emphasis ? 34 : 30;
+  const minW = opts.compact ? 64 : 118;
+  const logicalW = Math.max(minW, Math.min(540, Math.ceil(textWidth + 30)));
+  const logicalH = opts.compact ? 32 : opts.emphasis ? 44 : 38;
   canvas.width = logicalW * dpr;
   canvas.height = logicalH * dpr;
   const ctx = canvas.getContext('2d');
@@ -482,11 +491,11 @@ export function createInteriorPillSprite(opts: {
   ctx.scale(dpr, dpr);
   ctx.clearRect(0, 0, logicalW, logicalH);
   const stroke = isLight ? darkenForLight(opts.accentHex) : opts.accentHex;
-  ctx.fillStyle = isLight ? 'rgba(255, 255, 255, 0.96)' : opts.emphasis ? 'rgba(15, 23, 42, 0.96)' : 'rgba(15, 23, 42, 0.90)';
+  ctx.fillStyle = isLight ? 'rgba(255, 255, 255, 0.96)' : opts.emphasis ? 'rgba(15, 23, 42, 0.96)' : 'rgba(15, 23, 42, 0.92)';
   ctx.strokeStyle = stroke;
-  ctx.lineWidth = opts.emphasis ? 2.2 : 1.6;
+  ctx.lineWidth = opts.emphasis ? 2.6 : 2.0;
   ctx.beginPath();
-  ctx.roundRect(2, 2, logicalW - 4, logicalH - 4, 8);
+  ctx.roundRect(2, 2, logicalW - 4, logicalH - 4, 9);
   ctx.fill();
   ctx.stroke();
   ctx.font = fontSpec;
@@ -501,8 +510,9 @@ export function createInteriorPillSprite(opts: {
   texture.needsUpdate = true;
   const mat = new THREE.SpriteMaterial({ map: texture, transparent: true, depthWrite: false });
   const sprite = new THREE.Sprite(mat);
-  sprite.renderOrder = 10;
-  sprite.scale.set(logicalW * 0.022, logicalH * 0.022, 1);
+  sprite.renderOrder = opts.emphasis ? 12 : 10;
+  const worldPerPx = opts.compact ? 0.044 : 0.056;
+  sprite.scale.set(logicalW * worldPerPx, logicalH * worldPerPx, 1);
   return sprite;
 }
 
@@ -576,11 +586,12 @@ export function renderSolverInteriorInGroup(
       seenWpPos.set(key, wp);
     }
   }
+  let wpLabeledCount = 0;
   for (const wp of seenWpPos.values()) {
     const isCurrentBest = wp.position.every((v, i) => Math.abs(v - computed.bestPosition3D[i]) < 0.02);
     if (isCurrentBest) continue;
     const wpMesh = new THREE.Mesh(
-      new THREE.SphereGeometry(wp.active ? 0.34 : 0.24, 12, 12),
+      new THREE.SphereGeometry(wp.active ? 0.36 : 0.26, 12, 12),
       new THREE.MeshBasicMaterial({
         color: wp.active ? 0xfacc15 : wp.reached ? (isLight ? 0x0d9488 : 0x2dd4bf) : 0x64748b,
       }),
@@ -589,14 +600,23 @@ export function renderSolverInteriorInGroup(
     wpMesh.userData = { solverStepIndex: wp.stepIndex };
     contentGroup.add(wpMesh);
     pickables?.push(wpMesh);
-    const wpSprite = createInteriorPillSprite({
-      text: `#${wp.stepIndex + 1}`,
-      accentHex: wp.reached ? '#2dd4bf' : '#64748b',
-      polarity,
-    });
-    if (wpSprite) {
-      wpSprite.position.set(wp.position[0], wp.position[1] - 0.72, wp.position[2]);
-      contentGroup.add(wpSprite);
+    const distToBest = Math.hypot(
+      wp.position[0] - computed.bestPosition3D[0],
+      wp.position[1] - computed.bestPosition3D[1],
+      wp.position[2] - computed.bestPosition3D[2],
+    );
+    if ((wp.isImprovement || wp.active) && distToBest > 2.2 && wpLabeledCount < 6) {
+      wpLabeledCount += 1;
+      const wpSprite = createInteriorPillSprite({
+        text: `#${wp.stepIndex + 1}`,
+        accentHex: wp.reached ? '#2dd4bf' : '#64748b',
+        polarity,
+        compact: true,
+      });
+      if (wpSprite) {
+        wpSprite.position.set(wp.position[0], wp.position[1] - 1.15, wp.position[2]);
+        contentGroup.add(wpSprite);
+      }
     }
   }
 

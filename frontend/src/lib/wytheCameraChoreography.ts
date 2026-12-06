@@ -417,8 +417,8 @@ export function solveSolverInteriorCameraFraming(
   }
   for (const lbl of computed.labels) {
     boundPoints.push(
-      new THREE.Vector3(lbl.position[0] - 2.0, lbl.position[1] - 0.6, lbl.position[2] - 2.0),
-      new THREE.Vector3(lbl.position[0] + 2.0, lbl.position[1] + 0.8, lbl.position[2] + 2.0),
+      new THREE.Vector3(lbl.position[0] - 4.8, lbl.position[1] - 1.1, lbl.position[2] - 4.8),
+      new THREE.Vector3(lbl.position[0] + 4.8, lbl.position[1] + 1.6, lbl.position[2] + 4.8),
     );
   }
 
