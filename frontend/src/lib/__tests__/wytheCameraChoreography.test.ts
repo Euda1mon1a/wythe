@@ -12,8 +12,13 @@ import {
   parseViewportPermalinkHash,
   resumeAgentCameraFollow,
   selectChronicleEventFromState,
+  solveSolverInteriorCameraFraming,
 } from '../wytheCameraChoreography';
-import { computeInteriorKeyframeState } from '../solverInterior3D';
+import {
+  computeInteriorKeyframeState,
+  computeSolverReplayDelayMs,
+  createInteriorPillSprite,
+} from '../solverInterior3D';
 import { evaluateIncomingViewportCommand } from '../wytheInvestigationSession';
 
 function buildQueuedProbeEvent(overrides?: Partial<ViewportCommandEvent>): ViewportCommandEvent {
@@ -294,10 +299,16 @@ test('#87: Solver Interior keeps best schedule stationary on pure bound cuts, fl
   assert.ok(s0.boundElevationY > s0.bestPosition3D[1]);
   assert.ok(s1.boundElevationY > s2.boundElevationY);
   assert.equal(s2.boundElevationY, s2.bestPosition3D[1]);
+  assert.equal(s0.bricks.length, 0);
+  assert.equal(s0.hasTier2Details, false);
+  assert.ok(s0.boundLabel.startsWith('Max Ceiling:'));
+  assert.ok(s1.bestLabel.includes('STATIONARY'));
+  assert.equal(s2.boundLabel, 'OPTIMAL PROVED · Gap: 0');
 
   const minState = computeInteriorKeyframeState({ ...maxState0, optimization_direction: 'minimize' }, 0);
   assert.equal(minState.boundSide, 'floor');
   assert.ok(minState.boundElevationY < minState.bestPosition3D[1]);
+  assert.ok(minState.boundLabel.startsWith('Min Floor:'));
 
   const hash = buildViewportPermalinkHash({
     target_slug: 'audit',
@@ -309,8 +320,111 @@ test('#87: Solver Interior keeps best schedule stationary on pure bound cuts, fl
   const parsed = parseViewportPermalinkHash(hash, 'audit');
   assert.equal(parsed?.solver_interior, true);
   assert.equal(parsed?.solver_step, 2);
+  assert.equal(parseViewportPermalinkHash('#interior=1&sstep=3')?.solver_interior, true);
   assert.equal(
     isPureDrawerRefreshCommand({ refresh_session_id: 's1', solver_interior: true }),
     false,
   );
+});
+
+test('#87 v2: Z=2 interior camera frames anchorCenter without clipping, Tier-2 renders choice ripples/bricks/labels, and slow-mo scales deltas', () => {
+  assert.equal(createInteriorPillSprite({ text: 'Node test', accentHex: '#34d399', polarity: 'light' }), null);
+
+  const tier2Telemetry = {
+    telemetry_tier: 'python_callback' as const,
+    optimization_direction: 'maximize' as const,
+    status: 'OPTIMAL',
+    model_name: 'tier2_m',
+    optimal_proved: true,
+    automated_security_audit: false as const,
+    workers: [
+      { worker: 'quick_restart', role: 'lns', incumbents_found: 1, bound_tightenings: 0, share_ratio: 0.4 },
+      { worker: 'max_lp', role: 'lp', incumbents_found: 0, bound_tightenings: 6, share_ratio: 0.6 },
+    ],
+    bricks: [],
+    frustration_transfers: [],
+    keyframes: [
+      {
+        step_index: 0,
+        event_kind: 'incumbent' as const,
+        wall_time_sec: 0.48,
+        recorded_clock_label: '0.48s',
+        worker: 'quick_restart',
+        incumbent_objective: 261796,
+        best_bound: 261797,
+        gap_abs: 1,
+        gap_ratio: 0.000004,
+        schedule_moved: true,
+        basin_u: 0.15,
+        basin_v: -0.2,
+        energy_level: 0.72,
+        caption: 'Found 261796',
+        source_line: 488,
+        source_label: 'line 488: #21 0.48s best:261796 via quick_restart',
+        changed_choices: ['slot_08_call: unassigned -> role_2'],
+        forced_ripples: ['slot_09_am: forced rest (role_2)'],
+        bricks: [
+          { brick_id: 'fairness', label: 'Fairness Penalty', node_id: 'm:solver:engine', energy: 12, normalized_heat: 0.4, delta_energy: -8, macro_spin: 0.7, soft_slack_violation: 0 },
+          { brick_id: 'continuity', label: 'Continuity Penalty', node_id: 'm:solver:engine', energy: 19, normalized_heat: 0.75, delta_energy: 3, macro_spin: 0.3, soft_slack_violation: 1 },
+        ],
+        frustration_transfers: [
+          { from_brick_id: 'fairness', to_brick_id: 'continuity', delta_from: -8, delta_to: 3, coupling_weight: 1 },
+        ],
+      },
+      {
+        step_index: 1,
+        event_kind: 'bound_tightening' as const,
+        wall_time_sec: 0.52,
+        recorded_clock_label: '0.52s',
+        worker: 'max_lp',
+        incumbent_objective: 261796,
+        best_bound: 261796,
+        gap_abs: 0,
+        gap_ratio: 0,
+        schedule_moved: false,
+        basin_u: 0.15,
+        basin_v: -0.2,
+        energy_level: 0.72,
+        caption: 'Optimal proved',
+        source_line: 495,
+        source_label: 'line 495: OPTIMAL',
+      },
+    ],
+  };
+
+  const anchor: [number, number, number] = [18, 12, 14];
+  const framing = solveSolverInteriorCameraFraming({
+    anchorCenter: anchor,
+    telemetry: tier2Telemetry,
+    stepIndex: 0,
+    fovDeg: 46,
+    aspect: 1.6,
+  });
+  assert.equal(Math.round(framing.cameraTarget[0]), anchor[0]);
+  assert.equal(Math.round(framing.cameraTarget[2]), anchor[2]);
+  assert.ok(framing.cameraTarget[1] >= anchor[1], 'Camera target rises with Z=2 interior volume');
+  assert.ok(framing.maxAbsNdc <= 0.78, `Expected zero clipping (NDC <= 0.78), got ${framing.maxAbsNdc}`);
+
+  const st0 = computeInteriorKeyframeState(tier2Telemetry, 0, anchor);
+  assert.equal(st0.hasTier2Details, true);
+  assert.equal(st0.bricks.length, 2);
+  assert.equal(st0.transfers.length, 1);
+  assert.equal(st0.choiceRippleNodes.length, 2);
+  assert.equal(st0.choiceRippleArrows.length, 1);
+  assert.ok(st0.labels.some((l) => l.text === 'quick_restart · 1 best'));
+  assert.ok(st0.labels.some((l) => l.text === 'max_lp · 6 bounds'));
+  assert.ok(st0.labels.some((l) => l.text.includes('Best: 261,796 · quick_restart @ 0.48s')));
+  assert.ok(st0.labels.some((l) => l.text.includes('Choice Δ: slot_08_call')));
+  assert.ok(st0.labels.some((l) => l.text.includes('Forced Ripple: slot_09_am')));
+  assert.ok(st0.labels.some((l) => l.text.includes('Tradeoff: -8 → +3')));
+
+  const st1 = computeInteriorKeyframeState(tier2Telemetry, 1, anchor);
+  assert.deepEqual(st1.bestPosition3D, st0.bestPosition3D);
+  assert.ok(st1.bestLabel.includes('STATIONARY'));
+  assert.equal(st1.boundLabel, 'OPTIMAL PROVED · Gap: 0');
+  assert.equal(st1.bricks.length, 2, 'Bound step carries held solution rule bricks');
+
+  assert.equal(computeSolverReplayDelayMs(tier2Telemetry.keyframes, 0, 1), 180);
+  assert.equal(computeSolverReplayDelayMs(tier2Telemetry.keyframes, 0, 0.25), 720);
+  assert.equal(computeSolverReplayDelayMs(tier2Telemetry.keyframes, 0, 0.1), 1800);
 });

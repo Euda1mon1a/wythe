@@ -392,6 +392,7 @@ export default function WytheWorkspacePage() {
   const ackedCommandIdsRef = useRef<Set<string>>(new Set());
   const pausedNotifiedIdsRef = useRef<Set<string>>(new Set());
   const lastFindingResolvedKeyRef = useRef<string | null>(null);
+  const lastSalienceColdKeyRef = useRef<string | null>(null);
 
   const [agentCameraRequest, setAgentCameraRequest] = useState<{
     seq: number;
@@ -399,6 +400,7 @@ export default function WytheWorkspacePage() {
     focusNodeIds: string[];
     highlightEdgeIds: string[];
     caption: string;
+    allowWhenPaused?: boolean;
   } | null>(null);
   const [coldPermalinkActive, setColdPermalinkActive] = useState<boolean>(false);
   const coldPermalinkAppliedRef = useRef<boolean>(false);
@@ -737,6 +739,7 @@ export default function WytheWorkspacePage() {
       caption: string;
       targetSlug?: string;
       chronicleTimeline?: ViewportCommand['chronicle_timeline'];
+      allowWhenPaused?: boolean;
     }) => {
       if (beat.resetFilters) {
         setTierFilter('all');
@@ -1030,6 +1033,7 @@ export default function WytheWorkspacePage() {
           focusNodeIds: resolvedFocus,
           highlightEdgeIds: beat.highlightEdgeIds,
           caption: sanitizeViewportPlainText(beat.caption),
+          allowWhenPaused: beat.allowWhenPaused,
         }));
       }
     },
@@ -1037,7 +1041,7 @@ export default function WytheWorkspacePage() {
   );
 
   const applyCommandOrFirstStep = useCallback(
-    (cmd: ViewportCommand) => {
+    (cmd: ViewportCommand, opts?: { allowWhenPaused?: boolean }) => {
       if (isPureDrawerRefreshCommand(cmd)) {
         if (cmd.open_drawer === true) setAskDrawerOpen(true);
         return;
@@ -1085,6 +1089,7 @@ export default function WytheWorkspacePage() {
           solverStep: selected.solverStep,
           framingPreset: selected.framingPreset,
           caption: selected.caption,
+          allowWhenPaused: opts?.allowWhenPaused,
           chronicleTimeline: cmd.chronicle_timeline
             ? { ...cmd.chronicle_timeline, active_phase_index: desiredIdx }
             : null,
@@ -1125,6 +1130,7 @@ export default function WytheWorkspacePage() {
         solverStep: cmd.solver_step ?? null,
         framingPreset: cmd.framing_preset ?? 'iso_overview',
         caption: cmd.caption,
+        allowWhenPaused: opts?.allowWhenPaused,
         chronicleTimeline: cmd.chronicle_timeline ?? null,
       });
     },
@@ -1195,6 +1201,15 @@ export default function WytheWorkspacePage() {
       }
       const parsed = parseViewportPermalinkHash(window.location.hash, currentSlug || 'wythe');
       if (!parsed) return;
+      const existingTl = agentCamStateRef.current.activeEvent?.command.chronicle_timeline;
+      if (
+        existingTl &&
+        parsed.chronicle_timeline?.timeline_id === existingTl.timeline_id &&
+        (existingTl.frames?.length ?? 0) > 0 &&
+        activeSlugRef.current === parsed.target_slug
+      ) {
+        return;
+      }
       coldPermalinkAppliedRef.current = true;
       pinnedChronicleIdRef.current = parsed.chronicle_timeline?.timeline_id ?? null;
       setColdPermalinkActive(true);
@@ -1233,7 +1248,7 @@ export default function WytheWorkspacePage() {
       agentCamStateRef.current = nextCamState;
       setAgentCamState(nextCamState);
       if (savedFollow === 'following') {
-        applyCommandOrFirstStepRef.current(parsed);
+        applyCommandOrFirstStepRef.current(parsed, { allowWhenPaused: true });
       } else {
         coldPermalinkAppliedRef.current = false;
         setColdPermalinkActive(false);
@@ -1269,8 +1284,11 @@ export default function WytheWorkspacePage() {
           0,
           Math.min(latestFrames.length - 1, coldTl.active_phase_index ?? 0),
         );
+        const coldCmd = agentCamState.activeEvent?.command;
         const mergedCmd: ViewportCommand = {
           ...matchedEv.command,
+          ...(coldCmd?.solver_interior != null ? { solver_interior: coldCmd.solver_interior } : {}),
+          ...(coldCmd?.solver_step != null ? { solver_step: coldCmd.solver_step } : {}),
           chronicle_timeline: { ...latestTl, active_phase_index: mergedPhase },
         };
         const nextCamState: AgentCameraFollowState = {
@@ -1287,7 +1305,7 @@ export default function WytheWorkspacePage() {
         };
         agentCamStateRef.current = nextCamState;
         setAgentCamState(nextCamState);
-        applyCommandOrFirstStep(mergedCmd);
+        applyCommandOrFirstStep(mergedCmd, { allowWhenPaused: true });
       }
       return;
     }
@@ -1360,33 +1378,42 @@ export default function WytheWorkspacePage() {
     const activeEvent = agentCamState.activeEvent;
     const activeCmd = activeEvent?.command;
     const totalNodes = report?.nodes.length ?? 0;
-    if (
-      !coldPermalinkActive ||
-      activeEvent?.issued_at !== 'permalink' ||
-      !activeCmd ||
-      totalNodes <= 120 ||
-      agentCamState.followMode !== 'following'
-    ) {
+    if (!coldPermalinkActive || !activeCmd || totalNodes <= 120) {
       return;
     }
-    const resolvedFocus = [...(activeCmd.focus_node_ids ?? [])];
-    if (resolvedFocus.length === 0 && activeCmd.selected_node_id) {
-      resolvedFocus.push(activeCmd.selected_node_id);
+    const items = normalizeViewportTimeline(activeCmd);
+    const activeItem =
+      items.length > 0
+        ? items[Math.max(0, Math.min(items.length - 1, agentCamState.stepIndex))]
+        : null;
+    const resolvedFocus = activeItem
+      ? [...activeItem.focusNodeIds]
+      : [...(activeCmd.focus_node_ids ?? [])];
+    const effSelectedNode = activeItem?.selectedNodeId ?? activeCmd.selected_node_id ?? null;
+    if (resolvedFocus.length === 0 && effSelectedNode) {
+      resolvedFocus.push(effSelectedNode);
     }
+    if (resolvedFocus.length === 0) return;
+
+    const coldKey = `${activeEvent.seq}:${activeCmd.command_id ?? ''}:${agentCamState.stepIndex}:${totalNodes}:${report?.content_digest ?? ''}:${resolvedFocus.join(',')}`;
+    if (lastSalienceColdKeyRef.current === coldKey) return;
+    lastSalienceColdKeyRef.current = coldKey;
+
+    const effEdges = activeItem?.highlightEdgeIds ?? activeCmd.highlight_edge_ids ?? [];
     const salience = computeSmartDenseSalience({
       totalNodeCount: totalNodes,
       resolvedFocus,
-      highlightEdgeIds: activeCmd.highlight_edge_ids ?? [],
+      highlightEdgeIds: effEdges,
       allEdges: report?.edges ?? [],
-      selectedNodeId: activeCmd.selected_node_id ?? null,
-      isolateCone: activeCmd.isolate_cone ?? null,
-      neighborhoodHops: activeCmd.neighborhood_hops ?? null,
-      workingSetOnly: activeCmd.working_set_only ?? null,
-      onlyFlagged: activeCmd.only_flagged ?? null,
-      tierFilter: activeCmd.tier_filter ?? null,
-      subkindFilter: activeCmd.subkind_filter ?? null,
-      searchQuery: activeCmd.search_query ?? null,
-      resetFilters: Boolean(activeCmd.reset_filters),
+      selectedNodeId: effSelectedNode,
+      isolateCone: activeItem?.isolateCone ?? activeCmd.isolate_cone ?? null,
+      neighborhoodHops: activeItem?.neighborhoodHops ?? activeCmd.neighborhood_hops ?? null,
+      workingSetOnly: activeItem?.workingSetOnly ?? activeCmd.working_set_only ?? null,
+      onlyFlagged: activeItem?.onlyFlagged ?? activeCmd.only_flagged ?? null,
+      tierFilter: activeItem?.tierFilter ?? activeCmd.tier_filter ?? null,
+      subkindFilter: activeItem?.subkindFilter ?? activeCmd.subkind_filter ?? null,
+      searchQuery: activeItem?.searchQuery ?? activeCmd.search_query ?? null,
+      resetFilters: Boolean(activeItem?.resetFilters ?? activeCmd.reset_filters),
     });
     if (salience.mode === 'auto_isolate_cone') {
       setSelectedNodeId(salience.selectedNodeId);
@@ -1402,12 +1429,21 @@ export default function WytheWorkspacePage() {
       setIsolateCone(false);
       setNeighborhoodHops(0);
     }
+    setAgentCameraRequest((prev) => ({
+      seq: (prev?.seq ?? 0) + 1,
+      preset: activeItem?.framingPreset ?? activeCmd.framing_preset ?? 'corridor_trace',
+      focusNodeIds: resolvedFocus,
+      highlightEdgeIds: effEdges,
+      caption: sanitizeViewportPlainText(activeItem?.caption ?? activeCmd.caption),
+      allowWhenPaused: true,
+    }));
   }, [
     coldPermalinkActive,
     report?.nodes.length,
     report?.edges,
+    report?.content_digest,
     agentCamState.activeEvent,
-    agentCamState.followMode,
+    agentCamState.stepIndex,
   ]);
 
   // Subscribe to `/api/v1/viewport/stream?target_slug=...&session_id=...` SSE stream
@@ -1960,6 +1996,7 @@ export default function WytheWorkspacePage() {
           zoomStratum: item.zoomStratum,
           framingPreset: item.framingPreset,
           caption: item.caption,
+          allowWhenPaused: true,
           chronicleTimeline: next.activeEvent?.command.chronicle_timeline
             ? { ...next.activeEvent.command.chronicle_timeline, active_phase_index: idx }
             : null,
@@ -2022,14 +2059,18 @@ export default function WytheWorkspacePage() {
   const handleOverviewAgentTimeline = useCallback(() => {
     const overviewIds = collectTimelineOverviewNodeIds(activeTimelineItems);
     if (overviewIds.length === 0) return;
+    if (workingSetActive) {
+      setWorkingSetIds((prev) => new Set([...prev, ...overviewIds]));
+    }
     setAgentCameraRequest((prev) => ({
       seq: (prev?.seq ?? 0) + 1,
       preset: 'wythe_cross_section',
       focusNodeIds: overviewIds,
       highlightEdgeIds: activeTimelineItems.flatMap((it) => it.highlightEdgeIds).slice(0, 80),
       caption: chronicleMeta?.statusHeadline || 'Solver Kit Pipeline Overview',
+      allowWhenPaused: true,
     }));
-  }, [activeTimelineItems, chronicleMeta?.statusHeadline]);
+  }, [activeTimelineItems, chronicleMeta?.statusHeadline, workingSetActive]);
 
   useEffect(() => {
     if (!agentCamState.isPlaying || activeTimelineItems.length <= 1 || prefersReducedMotion) {
@@ -4535,6 +4576,7 @@ export default function WytheWorkspacePage() {
                     chronicleMeta={chronicleMeta}
                     solverInterior={solverInterior}
                     solverStep={solverStep}
+                    polarity={wytheTheme.resolvedPolarity}
                     activeSlug={activeSlug}
                     sessionId={activeSessionId}
                     clientId={tabClientId}
