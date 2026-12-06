@@ -9,8 +9,10 @@ import type {
   TourKeyframe,
   ViewportCommand,
   ViewportCommandEvent,
+  ViewportCommandReceiptRead,
   ViewportGroupByChoice,
   ViewportLayoutChoice,
+  ViewportStateRead,
   ViewportTabChoice,
   ZWytheSliceChoice,
 } from '@/api/atlas';
@@ -394,6 +396,92 @@ export interface NormalizedTimelineItem {
   framingPreset: FramingPreset;
   caption: string;
   substeps: string[];
+  evidenceStatus?: 'observed_log' | 'observed_trace' | 'source_inferred' | 'pending' | null;
+  verificationStatus?: 'verified' | 'pending' | 'unverified' | 'not_applicable' | null;
+  observedAtLabel?: string | null;
+  lastImprovementSec?: number | null;
+}
+
+export interface ChronicleTraceMeta {
+  timelineId: string;
+  kitName: string | null;
+  actionLabel: string | null;
+  inputMode: 'live_stream' | 'log_replay' | 'static_blueprint' | 'mixed_trace_log' | null;
+  statusHeadline: string | null;
+  verificationSummary: string | null;
+  traceId: string | null;
+  jaegerTraceUrl: string | null;
+}
+
+export function sanitizeSafeHttpUrl(raw: string | null | undefined): string | null {
+  if (!raw || typeof raw !== 'string') return null;
+  const trimmed = raw.replace(/[\u0000-\u001f\u007f]/g, '').trim();
+  if (!trimmed || /\s|[<>]/.test(trimmed)) return null;
+  try {
+    const parsed = new URL(trimmed);
+    if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') return null;
+    if (!parsed.hostname || parsed.username || parsed.password) return null;
+    return parsed.toString();
+  } catch {
+    return null;
+  }
+}
+
+export function extractChronicleTraceMeta(
+  cmd: ViewportCommand | null | undefined,
+): ChronicleTraceMeta | null {
+  const tl = cmd?.chronicle_timeline;
+  if (!tl) return null;
+  return {
+    timelineId: sanitizeViewportPlainText(tl.timeline_id, 64),
+    kitName: tl.kit_name ? sanitizeViewportPlainText(tl.kit_name, 80) : null,
+    actionLabel: tl.action_label ? sanitizeViewportPlainText(tl.action_label, 120) : null,
+    inputMode: tl.input_mode ?? null,
+    statusHeadline: tl.status_headline ? sanitizeViewportPlainText(tl.status_headline, 200) : null,
+    verificationSummary: tl.verification_summary
+      ? sanitizeViewportPlainText(tl.verification_summary, 200)
+      : null,
+    traceId: tl.trace_id ? sanitizeViewportPlainText(tl.trace_id, 64) : null,
+    jaegerTraceUrl: sanitizeSafeHttpUrl(tl.jaeger_trace_url),
+  };
+}
+
+export function selectChronicleEventFromState(
+  state: ViewportStateRead | null | undefined,
+  timelineId: string | null | undefined,
+): ViewportCommandEvent | null {
+  if (!state) return null;
+  const cleanId = (timelineId ?? '').trim();
+  if (!cleanId) return state.latest ?? null;
+  if (state.latest?.command.chronicle_timeline?.timeline_id === cleanId) {
+    return state.latest;
+  }
+  const hist = state.history ?? [];
+  for (let i = hist.length - 1; i >= 0; i -= 1) {
+    const ev = hist[i];
+    if (ev?.command.chronicle_timeline?.timeline_id === cleanId) {
+      return ev;
+    }
+  }
+  return null;
+}
+
+export function collectTimelineOverviewNodeIds(
+  items: ReadonlyArray<NormalizedTimelineItem>,
+  limit = 80,
+): string[] {
+  const seen = new Set<string>();
+  const out: string[] = [];
+  for (const item of items) {
+    for (const id of item.focusNodeIds) {
+      if (id && !seen.has(id)) {
+        seen.add(id);
+        out.push(id);
+        if (out.length >= limit) return out;
+      }
+    }
+  }
+  return out;
 }
 
 export interface SmartDenseSalienceInput {
@@ -675,6 +763,10 @@ export function normalizeViewportTimeline(
       framingPreset: cmd.framing_preset ?? 'corridor_trace',
       caption: sanitizeViewportPlainText(cf.caption || cmd.caption, 400),
       substeps: (cf.substeps ?? []).map((s) => sanitizeViewportPlainText(s, 200)).filter(Boolean),
+      evidenceStatus: cf.evidence_status ?? null,
+      verificationStatus: cf.verification_status ?? null,
+      observedAtLabel: cf.observed_at_label ? sanitizeViewportPlainText(cf.observed_at_label, 64) : null,
+      lastImprovementSec: typeof cf.last_improvement_sec === 'number' ? cf.last_improvement_sec : null,
     }));
   }
   return [];

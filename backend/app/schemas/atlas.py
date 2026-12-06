@@ -2,7 +2,9 @@
 
 from __future__ import annotations
 
+import math
 import re
+import urllib.parse
 import uuid
 from datetime import date, datetime
 from typing import Any, Literal
@@ -852,6 +854,8 @@ class UiFocusStatePayload(StrictSchema):
     hub_focus_id: str | None = Field(default=None, max_length=200)
     z_wythe_slice: str = Field(default="all", max_length=24)
     zoom_stratum: Literal[1, 2, 3] = 1
+    chronicle_timeline_id: str | None = Field(default=None, max_length=64)
+    chronicle_phase_index: int | None = Field(default=None, ge=0, le=64)
     active_trace_route: str | None = Field(default=None, max_length=200)
     camera_position: str | None = Field(default=None, max_length=96)
     camera_target: str | None = Field(default=None, max_length=96)
@@ -861,6 +865,22 @@ class UiFocusStatePayload(StrictSchema):
     live_viewport_brief: str | None = Field(default=None, max_length=16000)
     camera_revision: int | None = Field(default=None, ge=0)
     snapshot_data_url: str | None = Field(default=None, max_length=8_500_000)
+
+    @field_validator("chronicle_timeline_id", mode="before")
+    @classmethod
+    def _clean_ui_focus_chronicle_id(cls, value: Any) -> Any:
+        if value is None or not isinstance(value, str):
+            return value
+        return _clean_strict_identifier(
+            value, field_name="chronicle_timeline_id", allow_empty=True, reject_coords=True
+        )
+
+    @field_validator("chronicle_phase_index", mode="before")
+    @classmethod
+    def _reject_bool_ui_focus_phase(cls, value: Any) -> Any:
+        if value is True or value is False:
+            raise ValueError("`chronicle_phase_index` must be an integer, not boolean.")
+        return value
 
 
 class UiFocusSyncAck(StrictSchema):
@@ -923,6 +943,8 @@ class UiFocusExplainRead(StrictSchema):
     hub_focus_id: str | None = None
     z_wythe_slice: str = "all"
     zoom_stratum: Literal[1, 2, 3] = 1
+    chronicle_timeline_id: str | None = None
+    chronicle_phase_index: int | None = None
     visible_node_count: int = 0
     in_frustum_count: int = 0
     headline: str
@@ -1519,6 +1541,14 @@ class ChronicleFrame(StrictSchema):
     status: Literal["ok", "warning", "failed", "pending"] = "ok"
     caption: str = Field(default="", max_length=400)
     substeps: list[str] = Field(default_factory=list, max_length=24)
+    evidence_status: (
+        Literal["observed_log", "observed_trace", "source_inferred", "pending"] | None
+    ) = None
+    verification_status: (
+        Literal["verified", "pending", "unverified", "not_applicable"] | None
+    ) = None
+    observed_at_label: str | None = Field(default=None, max_length=64)
+    last_improvement_sec: float | None = Field(default=None, ge=0.0, le=604800.0)
 
     @field_validator("phase_key", mode="before")
     @classmethod
@@ -1540,6 +1570,23 @@ class ChronicleFrame(StrictSchema):
         if not isinstance(value, str):
             return value
         return sanitize_viewport_plain_text(value, field_name=str(info.field_name))
+
+    @field_validator("observed_at_label", mode="before")
+    @classmethod
+    def _clean_observed_at_label(cls, value: Any) -> Any:
+        if value is None or not isinstance(value, str):
+            return value
+        cleaned = sanitize_viewport_plain_text(value, field_name="observed_at_label")
+        return cleaned or None
+
+    @field_validator("last_improvement_sec", mode="before")
+    @classmethod
+    def _validate_last_improvement_sec(cls, value: Any) -> Any:
+        if value is True or value is False:
+            raise ValueError("`last_improvement_sec` must be numeric, not boolean.")
+        if isinstance(value, (int, float)) and not math.isfinite(float(value)):
+            raise ValueError("`last_improvement_sec` must be finite.")
+        return value
 
     @field_validator("substeps", mode="before")
     @classmethod
@@ -1603,6 +1650,15 @@ class ChronicleTimeline(StrictSchema):
     halted_reason: str | None = Field(default=None, max_length=240)
     active_phase_index: int = Field(default=0, ge=0, le=64)
     frames: list[ChronicleFrame] = Field(default_factory=list, max_length=32)
+    kit_name: str | None = Field(default=None, max_length=80)
+    action_label: str | None = Field(default=None, max_length=120)
+    input_mode: (
+        Literal["live_stream", "log_replay", "static_blueprint", "mixed_trace_log"] | None
+    ) = None
+    status_headline: str | None = Field(default=None, max_length=200)
+    verification_summary: str | None = Field(default=None, max_length=200)
+    trace_id: str | None = Field(default=None, max_length=64)
+    jaeger_trace_url: str | None = Field(default=None, max_length=320)
 
     @field_validator("timeline_id", "target_slug", mode="before")
     @classmethod
@@ -1613,6 +1669,15 @@ class ChronicleTimeline(StrictSchema):
             value, field_name=str(info.field_name), allow_empty=False, reject_coords=True
         )
 
+    @field_validator("trace_id", mode="before")
+    @classmethod
+    def _clean_trace_id(cls, value: Any) -> Any:
+        if value is None or not isinstance(value, str):
+            return value
+        return _clean_strict_identifier(
+            value, field_name="trace_id", allow_empty=True, reject_coords=True
+        )
+
     @field_validator("title", mode="before")
     @classmethod
     def _clean_timeline_title(cls, value: Any) -> Any:
@@ -1620,13 +1685,42 @@ class ChronicleTimeline(StrictSchema):
             return value
         return sanitize_viewport_plain_text(value, field_name="title")
 
-    @field_validator("halted_reason", mode="before")
+    @field_validator(
+        "halted_reason",
+        "kit_name",
+        "action_label",
+        "status_headline",
+        "verification_summary",
+        mode="before",
+    )
     @classmethod
-    def _clean_halted_reason(cls, value: Any) -> Any:
+    def _clean_halted_reason(cls, value: Any, info: Any) -> Any:
         if value is None or not isinstance(value, str):
             return value
-        sanitized = sanitize_viewport_plain_text(value, field_name="halted_reason")
+        sanitized = sanitize_viewport_plain_text(value, field_name=str(info.field_name))
         return sanitized or None
+
+    @field_validator("jaeger_trace_url", mode="before")
+    @classmethod
+    def _clean_jaeger_trace_url(cls, value: Any) -> Any:
+        if value is None or not isinstance(value, str):
+            return value
+        cleaned = _ALL_CTRL_CHARS_RE.sub("", value).strip()
+        if not cleaned:
+            return None
+        if (
+            _contains_executable_markup_or_uri(cleaned)
+            or "<" in cleaned
+            or ">" in cleaned
+            or any(ch.isspace() for ch in cleaned)
+        ):
+            raise ValueError("Unsafe URL characters are forbidden in `jaeger_trace_url`.")
+        parsed = urllib.parse.urlsplit(cleaned)
+        if parsed.scheme.lower() not in ("http", "https") or not parsed.netloc or not parsed.hostname:
+            raise ValueError("`jaeger_trace_url` must be an absolute http(s) URL with a valid host.")
+        if parsed.username is not None or parsed.password is not None:
+            raise ValueError("Embedded credentials are forbidden in `jaeger_trace_url`.")
+        return cleaned
 
     @field_validator("active_phase_index", mode="before")
     @classmethod

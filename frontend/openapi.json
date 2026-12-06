@@ -4611,6 +4611,65 @@
             "type": "array",
             "maxItems": 24,
             "title": "Substeps"
+          },
+          "evidence_status": {
+            "anyOf": [
+              {
+                "type": "string",
+                "enum": [
+                  "observed_log",
+                  "observed_trace",
+                  "source_inferred",
+                  "pending"
+                ]
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Evidence Status"
+          },
+          "verification_status": {
+            "anyOf": [
+              {
+                "type": "string",
+                "enum": [
+                  "verified",
+                  "pending",
+                  "unverified",
+                  "not_applicable"
+                ]
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Verification Status"
+          },
+          "observed_at_label": {
+            "anyOf": [
+              {
+                "type": "string",
+                "maxLength": 64
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Observed At Label"
+          },
+          "last_improvement_sec": {
+            "anyOf": [
+              {
+                "type": "number",
+                "maximum": 604800.0,
+                "minimum": 0.0
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Last Improvement Sec"
           }
         },
         "additionalProperties": false,
@@ -4674,6 +4733,95 @@
             "type": "array",
             "maxItems": 32,
             "title": "Frames"
+          },
+          "kit_name": {
+            "anyOf": [
+              {
+                "type": "string",
+                "maxLength": 80
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Kit Name"
+          },
+          "action_label": {
+            "anyOf": [
+              {
+                "type": "string",
+                "maxLength": 120
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Action Label"
+          },
+          "input_mode": {
+            "anyOf": [
+              {
+                "type": "string",
+                "enum": [
+                  "live_stream",
+                  "log_replay",
+                  "static_blueprint",
+                  "mixed_trace_log"
+                ]
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Input Mode"
+          },
+          "status_headline": {
+            "anyOf": [
+              {
+                "type": "string",
+                "maxLength": 200
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Status Headline"
+          },
+          "verification_summary": {
+            "anyOf": [
+              {
+                "type": "string",
+                "maxLength": 200
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Verification Summary"
+          },
+          "trace_id": {
+            "anyOf": [
+              {
+                "type": "string",
+                "maxLength": 64
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Trace Id"
+          },
+          "jaeger_trace_url": {
+            "anyOf": [
+              {
+                "type": "string",
+                "maxLength": 320
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Jaeger Trace Url"
           }
         },
         "additionalProperties": false,
@@ -12552,6 +12700,28 @@
             "title": "Zoom Stratum",
             "default": 1
           },
+          "chronicle_timeline_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Chronicle Timeline Id"
+          },
+          "chronicle_phase_index": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Chronicle Phase Index"
+          },
           "visible_node_count": {
             "type": "integer",
             "title": "Visible Node Count",
@@ -13027,6 +13197,31 @@
             ],
             "title": "Zoom Stratum",
             "default": 1
+          },
+          "chronicle_timeline_id": {
+            "anyOf": [
+              {
+                "type": "string",
+                "maxLength": 64
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Chronicle Timeline Id"
+          },
+          "chronicle_phase_index": {
+            "anyOf": [
+              {
+                "type": "integer",
+                "maximum": 64.0,
+                "minimum": 0.0
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Chronicle Phase Index"
           },
           "active_trace_route": {
             "anyOf": [

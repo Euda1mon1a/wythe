@@ -319,6 +319,8 @@ def record_ui_focus(
                 or _eff_field("hub_focus_id") != prev.get("hub_focus_id")
                 or _eff_field("z_wythe_slice") != prev.get("z_wythe_slice", "all")
                 or _eff_field("zoom_stratum") != prev.get("zoom_stratum", 1)
+                or _eff_field("chronicle_timeline_id") != prev.get("chronicle_timeline_id")
+                or _eff_field("chronicle_phase_index") != prev.get("chronicle_phase_index")
             )
             snap_stale = already_stale or newer_cam or scene_changed
 
@@ -741,6 +743,20 @@ def explain_ui_focus(
     z_wythe_slice = str(saved.get("z_wythe_slice") or "all")
     raw_zoom = saved.get("zoom_stratum", 1)
     zoom_stratum = raw_zoom if raw_zoom in (1, 2, 3) and not isinstance(raw_zoom, bool) else 1
+    raw_chronicle_id = saved.get("chronicle_timeline_id")
+    chronicle_timeline_id = (
+        str(raw_chronicle_id)[:64]
+        if isinstance(raw_chronicle_id, str) and raw_chronicle_id.strip()
+        else None
+    )
+    raw_chronicle_phase = saved.get("chronicle_phase_index")
+    chronicle_phase_index = (
+        raw_chronicle_phase
+        if isinstance(raw_chronicle_phase, int)
+        and not isinstance(raw_chronicle_phase, bool)
+        and 0 <= raw_chronicle_phase <= 64
+        else None
+    )
     visible_node_count = max(0, int(saved.get("visible_node_count") or 0))
     in_frustum_count = max(0, int(saved.get("in_frustum_count") or 0))
 
@@ -761,6 +777,11 @@ def explain_ui_focus(
             f"> Scene Controls: working_set_only=`{working_set_only}` | compact_visible=`{compact_visible}` | "
             f"flatten_2d=`{flatten_2d}` | group_by=`{group_by}` | z_wythe_slice=`{z_wythe_slice}` | "
             f"zoom_stratum=`{zoom_stratum}` | visible_nodes=`{visible_node_count}` (in_frustum=`{in_frustum_count}`)"
+            + (
+                f" | chronicle=`{chronicle_timeline_id}#{chronicle_phase_index}`"
+                if chronicle_timeline_id is not None
+                else ""
+            )
         ),
         f"> **Headline**: {headline}",
         f"> **Why It Looks Like This**: {color_reason}",
@@ -920,6 +941,8 @@ def explain_ui_focus(
         hub_focus_id=hub_focus_id,
         z_wythe_slice=z_wythe_slice,
         zoom_stratum=zoom_stratum,  # type: ignore[arg-type]
+        chronicle_timeline_id=chronicle_timeline_id,
+        chronicle_phase_index=chronicle_phase_index,
         visible_node_count=visible_node_count,
         in_frustum_count=in_frustum_count,
         headline=headline,

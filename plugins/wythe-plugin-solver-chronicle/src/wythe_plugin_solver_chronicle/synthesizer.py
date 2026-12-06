@@ -37,6 +37,7 @@ from wythe_plugin_solver_chronicle.log_parser import (
     CpModelProtoSummary,
     CpSolverResponseSummary,
     ParsedSolverSession,
+    describe_solver_progress,
 )
 
 _CTRL_RE = re.compile(r"[\x00-\x08\x0b\x0c\x0e-\x1f\x7f]")
@@ -138,6 +139,13 @@ class ChronicleSynthesisResult:
     forensics: ForensicReport
     ast_profile: RepoSolverAstProfile
     content_digest: str
+    kit_name: str | None = None
+    action_label: str | None = None
+    input_mode: str | None = None
+    status_headline: str | None = None
+    verification_summary: str | None = None
+    trace_id: str | None = None
+    jaeger_trace_url: str | None = None
 
 
 def _select_active_phase_index(
@@ -178,6 +186,7 @@ def synthesize_solver_chronicle(
     timeline_id: str | None = None,
     phase_index: int | None = None,
     ast_profile: RepoSolverAstProfile | None = None,
+    is_live_stream: bool = False,
 ) -> ChronicleSynthesisResult:
     """Synthesize the 6-phase 3-tier `ChronicleFrame[]` timeline and forensic classification."""
     resolved_ast = (
@@ -234,7 +243,14 @@ def synthesize_solver_chronicle(
     )
     status_lbl = (
         (response.status if response and response.status else None)
-        or (session.final_status if session and session.final_status else "STATIC")
+        or (session.final_status if session and session.final_status else None)
+        or ("Searching" if session is not None and (session.line_count > 0 or session.search_started or session.presolve_started) else "STATIC")
+    )
+    status_headline, ver_summary = describe_solver_progress(session)
+    input_mode = (
+        "static_blueprint"
+        if session is None
+        else ("live_stream" if is_live_stream else "log_replay")
     )
     title = _clean_plain(f"Solver Chronicle :: {model_lbl} ({status_lbl})", 150)
     clean_halt = _clean_plain(forensics.halted_reason, 235) if forensics.halted_reason else None
@@ -249,6 +265,9 @@ def synthesize_solver_chronicle(
         forensics=forensics,
         ast_profile=resolved_ast,
         content_digest=report.content_digest,
+        input_mode=input_mode,
+        status_headline=_clean_plain(status_headline, 195),
+        verification_summary=_clean_plain(ver_summary, 195),
     )
 
 
@@ -270,6 +289,10 @@ def _build_six_frames(
     disp_edges: list[atlas_schemas.AtlasEdge],
 ) -> list[ChronicleFrame]:
     halt_idx = forensics.halt_phase_index if forensics.halted else None
+    eff_status = (
+        (response.status if response and response.status else None)
+        or (session.final_status if session else None)
+    )
     path_by_phase: dict[int, list[str]] = {}
     for p in forensics.pathologies:
         path_by_phase.setdefault(p.phase_index, []).append(p.summary)
@@ -395,18 +418,35 @@ def _build_six_frames(
         if forensics.neighborhood_builders:
             presolve_steps.append(f"1-hop coupled bricks: {', '.join(forensics.neighborhood_builders[:4])}")
 
-    f2_status = (
-        "pending"
-        if (halt_idx is not None and halt_idx < 2)
-        else ("failed" if halt_idx == 2 else ("warning" if path_by_phase.get(2) else "ok"))
-    )
+    if halt_idx is not None and halt_idx < 2:
+        f2_status = "pending"
+    elif halt_idx == 2:
+        f2_status = "failed"
+    elif path_by_phase.get(2):
+        f2_status = "warning"
+    elif (
+        session is not None
+        and eff_status is None
+        and not (
+            session.presolve_started
+            or session.search_started
+            or session.presolved_variables is not None
+        )
+    ):
+        f2_status = "pending"
+    else:
+        f2_status = "ok"
     f2_caption = (
         f"Pending upstream halt at {forensics.halt_phase_key}."
-        if f2_status == "pending"
+        if (halt_idx is not None and halt_idx < 2)
         else (
-            forensics.summary
-            if halt_idx == 2
-            else (path_by_phase[2][0] if path_by_phase.get(2) else "Completed Expand -> Presolve -> Symmetry reduction pipeline.")
+            "Waiting for presolve to start in live solver stream."
+            if f2_status == "pending"
+            else (
+                forensics.summary
+                if halt_idx == 2
+                else (path_by_phase[2][0] if path_by_phase.get(2) else "Completed Expand -> Presolve -> Symmetry reduction pipeline.")
+            )
         )
     )
     f2 = ChronicleFrame(
@@ -491,26 +531,51 @@ def _build_tail_three_frames(
         if forensics.recommended_action:
             search_steps.append(f"Guidance: {forensics.recommended_action}")
 
-    f3_status = (
-        "pending"
-        if (halt_idx is not None and halt_idx < 3)
-        else ("failed" if halt_idx == 3 else ("warning" if path_by_phase.get(3) else "ok"))
+    eff_status = (
+        (response.status if response and response.status else None)
+        or (session.final_status if session else None)
     )
+    is_live_incomplete = session is not None and halt_idx is None and eff_status is None
+    is_unknown = eff_status == "UNKNOWN"
     eff_obj = (response.objective_value if response and response.objective_value is not None else (session.final_objective if session else None))
     eff_bnd = (response.best_objective_bound if response and response.best_objective_bound is not None else (session.final_best_bound if session else None))
-    f3_caption = (
-        f"Pending upstream halt at {forensics.halt_phase_key}."
-        if f3_status == "pending"
-        else (
-            forensics.summary
-            if halt_idx == 3
-            else (
-                path_by_phase[3][0]
-                if path_by_phase.get(3)
-                else f"Portfolio search converged: objective={eff_obj if eff_obj is not None else 'n/a'}, best_bound={eff_bnd if eff_bnd is not None else 'n/a'}."
-            )
-        )
+    has_unclosed_gap = (
+        eff_status == "FEASIBLE"
+        and eff_obj is not None
+        and eff_bnd is not None
+        and abs(eff_obj - eff_bnd) > 1e-9
     )
+
+    if halt_idx is not None and halt_idx < 3:
+        f3_status = "pending"
+    elif halt_idx == 3:
+        f3_status = "failed"
+    elif path_by_phase.get(3) or is_unknown or has_unclosed_gap:
+        f3_status = "warning"
+    elif is_live_incomplete:
+        f3_status = "pending"
+    else:
+        f3_status = "ok"
+
+    if halt_idx is not None and halt_idx < 3:
+        f3_caption = f"Pending upstream halt at {forensics.halt_phase_key}."
+    elif halt_idx == 3:
+        f3_caption = forensics.summary
+    elif is_live_incomplete:
+        last_wt = f" at {session.max_observed_walltime:.2f}s" if session and session.max_observed_walltime else ""
+        obj_txt = f"objective={eff_obj:g}" if eff_obj is not None else "no incumbent yet"
+        bnd_txt = f", best_bound={eff_bnd:g}" if eff_bnd is not None else ""
+        f3_caption = f"Still searching{last_wt} ({obj_txt}{bnd_txt}; waiting for CpSolverResponse summary)."
+    elif path_by_phase.get(3):
+        f3_caption = path_by_phase[3][0]
+    elif is_unknown:
+        f3_caption = "Search stopped UNKNOWN without proving optimality or finding a valid solution."
+    elif has_unclosed_gap:
+        f3_caption = f"Stopped FEASIBLE (gap remains, proof not closed): objective={eff_obj:g}, best_bound={eff_bnd:g}."
+    elif session is None:
+        f3_caption = "Static search wiring inspected (attach a solver log or trace to observe search progress)."
+    else:
+        f3_caption = f"Portfolio search converged: objective={eff_obj if eff_obj is not None else 'n/a'}, best_bound={eff_bnd if eff_bnd is not None else 'n/a'}."
     f3 = ChronicleFrame(
         phase_index=3,
         phase_key="4.Search",
@@ -527,6 +592,26 @@ def _build_tail_three_frames(
         status=f3_status,  # type: ignore[arg-type]
         caption=_clean_plain(f3_caption, 390),
         substeps=_clean_substeps(search_steps),
+        evidence_status=(
+            "source_inferred"
+            if session is None
+            else ("observed_log" if (session.search_started or session.incumbents or eff_status) else "pending")
+        ),
+        verification_status=(
+            "not_applicable"
+            if session is None
+            else (
+                "verified"
+                if eff_status == "OPTIMAL"
+                else ("pending" if is_live_incomplete else "unverified")
+            )
+        ),
+        observed_at_label=(
+            f"{session.max_observed_walltime:.2f}s"
+            if session and session.max_observed_walltime > 0
+            else None
+        ),
+        last_improvement_sec=session.last_incumbent_walltime if session else None,
     )
 
     # Phase 4: [5.Persist] Post-Solve Validation & Status Persistence
@@ -560,14 +645,22 @@ def _build_tail_three_frames(
         or runtime_masked
         or ast_profile.omits_bound_gap_persistence
     )
-    f4_status = "pending" if halt_idx is not None else ("warning" if persist_warn else "ok")
+    f4_status = (
+        "pending"
+        if (halt_idx is not None or is_live_incomplete or is_unknown)
+        else ("warning" if persist_warn else "ok")
+    )
     f4_caption = (
         f"Pending upstream halt at {forensics.halt_phase_key}."
-        if f4_status == "pending"
+        if halt_idx is not None
         else (
-            persist_steps[1]
-            if persist_warn and len(persist_steps) > 1
-            else f"Validated symmetry and persisted run status across {len(write_edges)} writes_truth edge(s)."
+            "Pending solver completion before validating or persisting results."
+            if (is_live_incomplete or is_unknown)
+            else (
+                persist_steps[1]
+                if persist_warn and len(persist_steps) > 1
+                else f"Validated symmetry and persisted run status across {len(write_edges)} writes_truth edge(s)."
+            )
         )
     )
     f4 = ChronicleFrame(
@@ -590,14 +683,22 @@ def _build_tail_three_frames(
         render_steps.append(f"OPTIMISTIC UI ({ui_nid}): {ui_msg}")
 
     render_warn = bool(ast_profile.optimistic_ui_nodes)
-    f5_status = "pending" if halt_idx is not None else ("warning" if render_warn else "ok")
+    f5_status = (
+        "pending"
+        if (halt_idx is not None or is_live_incomplete or is_unknown)
+        else ("warning" if render_warn else "ok")
+    )
     f5_caption = (
         f"Pending upstream halt at {forensics.halt_phase_key}."
-        if f5_status == "pending"
+        if halt_idx is not None
         else (
-            ast_profile.optimistic_ui_nodes[0][1]
-            if render_warn
-            else f"Projected solver status and optimality gap cleanly to {len(disp_ids)} Display component(s)."
+            "Pending persisted solver result before projecting status to UI."
+            if (is_live_incomplete or is_unknown)
+            else (
+                ast_profile.optimistic_ui_nodes[0][1]
+                if render_warn
+                else f"Projected solver status and optimality gap cleanly to {len(disp_ids)} Display component(s)."
+            )
         )
     )
     f5 = ChronicleFrame(
@@ -634,16 +735,104 @@ def build_chronicle_viewport_command(
     }
     timeline_cls = getattr(atlas_schemas, "ChronicleTimeline", None)
     if timeline_cls is not None and "chronicle_timeline" in ViewportCommand.model_fields:
-        cmd_kwargs["chronicle_timeline"] = timeline_cls(
-            timeline_id=synthesis.timeline_id,
-            target_slug=synthesis.target_slug,
-            title=_clean_plain(synthesis.title, 155),
-            live_following=synthesis.live_following,
-            halted_reason=_clean_plain(synthesis.halted_reason, 235) if synthesis.halted_reason else None,
-            active_phase_index=synthesis.active_phase_index,
-            frames=list(synthesis.frames),
-        )
+        tl_kwargs: dict[str, object] = {
+            "timeline_id": synthesis.timeline_id,
+            "target_slug": synthesis.target_slug,
+            "title": _clean_plain(synthesis.title, 155),
+            "live_following": synthesis.live_following,
+            "halted_reason": _clean_plain(synthesis.halted_reason, 235) if synthesis.halted_reason else None,
+            "active_phase_index": synthesis.active_phase_index,
+            "frames": list(synthesis.frames),
+        }
+        tl_fields = timeline_cls.model_fields
+        for opt_k, opt_val in (
+            ("kit_name", _clean_plain(synthesis.kit_name, 78) if synthesis.kit_name else None),
+            ("action_label", _clean_plain(synthesis.action_label, 118) if synthesis.action_label else None),
+            ("input_mode", synthesis.input_mode),
+            ("status_headline", _clean_plain(synthesis.status_headline, 195) if synthesis.status_headline else None),
+            ("verification_summary", _clean_plain(synthesis.verification_summary, 195) if synthesis.verification_summary else None),
+            ("trace_id", synthesis.trace_id),
+            ("jaeger_trace_url", synthesis.jaeger_trace_url),
+        ):
+            if opt_k in tl_fields and opt_val is not None:
+                tl_kwargs[opt_k] = opt_val
+        cmd_kwargs["chronicle_timeline"] = timeline_cls(**tl_kwargs)
     return ViewportCommand(**cmd_kwargs)  # type: ignore[arg-type]
+
+
+def synthesize_solver_kit_chronicle(
+    repo_root: Path,
+    report: TruthAtlasReport,
+    *,
+    kit_spec: Any,
+    tracker: Any | None = None,
+    session: ParsedSolverSession | None = None,
+    proto: CpModelProtoSummary | None = None,
+    response: CpSolverResponseSummary | None = None,
+    trace_bundle: Any | None = None,
+    timeline_id: str | None = None,
+    phase_index: int | None = None,
+    ast_profile: RepoSolverAstProfile | None = None,
+    is_live_stream: bool = False,
+) -> ChronicleSynthesisResult:
+    """Synthesize a stage-mapped Solver Kit `ChronicleSynthesisResult` bound onto real Atlas nodes."""
+    from wythe_plugin_solver_chronicle.kit_stages import (
+        SolverKitTracker,
+        resolve_stage_atlas_bindings,
+    )
+
+    resolved_ast = (
+        ast_profile if ast_profile is not None else inspect_repo_solver_ast(repo_root, report)
+    )
+    forensics = classify_solver_forensics(
+        report,
+        resolved_ast,
+        session=session,
+        proto=proto,
+        response=response,
+    )
+    active_tracker = tracker
+    if active_tracker is None:
+        bindings = resolve_stage_atlas_bindings(report, kit_spec)
+        active_tracker = SolverKitTracker(kit_spec, bindings)
+    if trace_bundle is not None:
+        active_tracker.ingest_trace_bundle(trace_bundle)
+
+    clean_halt = _clean_plain(forensics.halted_reason, 235) if forensics.halted_reason else None
+    frames, auto_idx, headline, ver_summary, input_mode = active_tracker.build_frames(
+        session=session,
+        halted=forensics.halted,
+        halt_reason=clean_halt,
+        clean_plain_fn=_clean_plain,
+    )
+    if is_live_stream and input_mode == "log_replay":
+        input_mode = "live_stream"
+    eff_idx = phase_index if phase_index is not None else auto_idx
+    if not (0 <= eff_idx < len(frames)):
+        raise ValueError(f"`phase_index` must be in 0..{len(frames) - 1}, got {eff_idx}.")
+
+    raw_tl = (timeline_id or "").strip() or default_timeline_id(report.target_slug, session)
+    tl_id = validate_semantic_atlas_id(raw_tl[:64], field_name="timeline_id")
+    title = _clean_plain(f"{kit_spec.kit_name} · {kit_spec.action_label}", 150)
+    return ChronicleSynthesisResult(
+        timeline_id=tl_id,
+        target_slug=report.target_slug,
+        title=title,
+        live_following=not forensics.halted,
+        halted_reason=clean_halt,
+        active_phase_index=eff_idx,
+        frames=tuple(frames),
+        forensics=forensics,
+        ast_profile=resolved_ast,
+        content_digest=report.content_digest,
+        kit_name=kit_spec.kit_name,
+        action_label=kit_spec.action_label,
+        input_mode=input_mode,
+        status_headline=_clean_plain(headline, 195),
+        verification_summary=_clean_plain(ver_summary, 195),
+        trace_id=getattr(trace_bundle, "trace_id", None) if trace_bundle else None,
+        jaeger_trace_url=getattr(trace_bundle, "jaeger_trace_url", None) if trace_bundle else None,
+    )
 
 
 def build_chronicle_permalink(
@@ -656,6 +845,14 @@ def build_chronicle_permalink(
 ) -> str:
     """Return canonical `#target=...&focus=...&chronicle=<id>&phase=<idx>` permalink."""
     base = raw_permalink or build_viewport_permalink(cmd, base_origin=base_origin)
+    clean_origin = base_origin.rstrip("/")
+    if clean_origin and raw_permalink and clean_origin != DEFAULT_VIEWPORT_ORIGIN:
+        parsed_raw = urllib.parse.urlsplit(raw_permalink)
+        if parsed_raw.scheme in ("http", "https") and parsed_raw.netloc:
+            suffix = parsed_raw.path + (f"?{parsed_raw.query}" if parsed_raw.query else "") + (
+                f"#{parsed_raw.fragment}" if parsed_raw.fragment else ""
+            )
+            base = f"{clean_origin}{suffix}"
     q_tl = urllib.parse.quote(timeline_id, safe="")
     if "chronicle=" in base and "phase=" in base:
         return base
@@ -750,5 +947,12 @@ def serialize_chronicle_payload(
         "viewport_seq": viewport_seq,
         "content_digest": synthesis.content_digest,
         "forensics": forensics_dict,
+        "kit_name": synthesis.kit_name,
+        "action_label": synthesis.action_label,
+        "input_mode": synthesis.input_mode,
+        "status_headline": synthesis.status_headline,
+        "verification_summary": synthesis.verification_summary,
+        "trace_id": synthesis.trace_id,
+        "jaeger_trace_url": synthesis.jaeger_trace_url,
         "chronicle_frames": [frame.model_dump() for frame in synthesis.frames],
     }
