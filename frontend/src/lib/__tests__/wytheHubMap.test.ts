@@ -69,7 +69,7 @@ const PAYLOAD = {
     { id: 't:claims', label: 'claims', status: 'clean', read_by_door_ids: ['door:GET /api/claims'], written_by_door_ids: ['door:POST /api/claims'] },
     { id: 't:inbox_items', label: 'inbox_items', status: 'clean', read_by_door_ids: ['door:GET /api/inbox'], written_by_door_ids: [] },
   ],
-  notes: ['Tables are attributed per route handler.'],
+  notes: ['Tables are attributed per Tier-2 route module.'],
 };
 
 test('parseHubTopology rejects unknown schemas and drops malformed rows', () => {
@@ -79,25 +79,6 @@ test('parseHubTopology rejects unknown schemas and drops malformed rows', () => 
   assert.equal(error, null);
   assert.deepEqual(topology!.hubs.map((h) => h.id), ['hub:inbox', 'hub:claims', 'hub:shifts']);
   assert.deepEqual(topology!.surfaces.map((s) => s.kind), ['embeds_view', 'hands_off_to']);
-});
-
-test('parseHubTopology keeps the attribution scope and reads older payloads as module scope', () => {
-  const scoped = {
-    ...PAYLOAD,
-    doors: [
-      { ...PAYLOAD.doors[0], attribution_scope: 'handler' },
-      { ...PAYLOAD.doors[1], attribution_scope: 'module', module_write_table_ids: ['t:claims'] },
-      { ...PAYLOAD.doors[2], id: 'door:GET /api/ping', read_table_ids: [] },
-    ],
-    tables: [{ ...PAYLOAD.tables[0], module_scope_door_ids: ['door:POST /api/claims', 7] }],
-  };
-  const topo = parseHubTopology(scoped).topology!;
-  assert.deepEqual(topo.doors.map((d) => d.attribution_scope), ['handler', 'module', 'handler']);
-  assert.deepEqual(topo.tables[0].module_scope_door_ids, ['door:POST /api/claims']);
-
-  const older = parseHubTopology(PAYLOAD).topology!;
-  assert.ok(older.doors.every((d) => d.attribution_scope === 'module'));
-  assert.deepEqual(older.tables[0].module_scope_door_ids, []);
 });
 
 test('hub focus isolates its surfaces, own and borrowed doors, and tables', () => {

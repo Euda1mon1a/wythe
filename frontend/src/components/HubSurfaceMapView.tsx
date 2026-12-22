@@ -219,7 +219,7 @@ export function HubSurfaceMapView(props: HubSurfaceMapViewProps) {
     } else if (column === 'doors') {
       const d = lookups.doors.get(id)!;
       body = <DoorItemBody door={d} borrowed={Boolean(lineage?.borrowedDoorIds.has(id))} />;
-      label = `${d.access === 'read' ? 'Read' : 'Write'} door ${d.method} ${d.path}${d.attribution_scope === 'module' ? ', module scope' : ''}`;
+      label = `${d.access === 'read' ? 'Read' : 'Write'} door ${d.method} ${d.path}`;
     } else {
       const t = lookups.tables.get(id)!;
       body = <TableItemBody table={t} lineage={lineage} />;

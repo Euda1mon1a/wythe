@@ -18,9 +18,8 @@ from wythe_plugin_hub_topology.rollup import LineageIndex, door_payload, table_p
 from wythe_plugin_hub_topology.surfaces import SurfaceClassifier
 
 TABLE_PRECISION_NOTE = (
-    "Tables are attributed per route handler (`handler` scope) by following the scan's symbol "
-    "links. A door marked `module` also lists tables known only for its whole route module or a "
-    "helper module; static evidence does not show that this endpoint uses them."
+    "Tables are attributed per Tier-2 route module, the granularity Wythe resolves: a door in a "
+    "module that touches several tables lists all of them."
 )
 
 
@@ -186,7 +185,6 @@ def build_hub_topology(
             "hands_off_to": kinds.count("hands_off_to"),
             "read_doors": sum(1 for d in doors if d["access"] == "read"),
             "write_doors": sum(1 for d in doors if d["access"] == "write"),
-            "module_scope_doors": sum(1 for d in doors if d["attribution_scope"] == "module"),
             "shared_nodes": len(shared),
         },
     }

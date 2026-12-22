@@ -136,8 +136,7 @@ roots, feature folders and navigation label maps (see the plugin README).
   column. `Esc` clears the focus.
 
 Doors are labeled **READ** or **WRITE**. Tables show how many lineage doors read or write them.
-Tables are linked to the route handler that uses them. A door or table marked `module scope` rests
-on evidence for a whole module, so the scan does not show that this endpoint uses the table.
+Table attribution follows Wythe's route-module granularity, and the map shows that note.
 Agents use the same ids: `wythe_hub_topology` returns them, and
 `wythe_focus_camera(active_tab="hubs", hub_focus_id=...)` focuses a hub or surface in the browser.
 
