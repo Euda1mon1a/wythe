@@ -38,12 +38,16 @@ The plugin needs Wythe 0.2.10 or later, which adds the core `PluginViewSpec` hoo
 | Surface | Name |
 | :--- | :--- |
 | Plugin view (core HTTP) | `GET /api/v1/scans/{slug}/views/hub-topology`, payload schema `wythe.hub-topology/v1` |
-| MCP tool (`full` slice) | `wythe_hub_topology(target?, hub?, format?)`, markdown summary or the full JSON |
+| MCP tool (`full` slice) | `wythe_hub_topology(target?, hub?, format?)`, markdown summary or the full JSON. Both name the source scan (`content_digest`, commit, time) |
 | Viewport control | `wythe_focus_camera(active_tab="hubs", hub_focus_id="hub:<key>" or "surface:...")` |
 
 The ids returned by `wythe_hub_topology` are the same ids the viewer uses. An agent can read
 the map, focus a hub or one of its peeks in the human's browser, and read the result back
 through `wythe_what_is_this` (`hub_focus_id`).
+
+A caller that shows the map beside a scan should pass that scan's digest as
+`?expected_digest=<content_digest>` (and the same `strict` value). If the server now holds a
+different scan, it answers HTTP 409 with both digests instead of a map of the other scan.
 
 ## Where hubs come from
 

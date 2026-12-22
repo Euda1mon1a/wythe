@@ -13,7 +13,8 @@
     "src/lib/__tests__/wytheBrowserAi.test.ts",
     "src/lib/__tests__/wytheHubMap.test.ts",
     "src/lib/__tests__/wythePlugins.test.ts",
-    "src/lib/__tests__/wytheScanStatus.test.ts"
+    "src/lib/__tests__/wytheScanStatus.test.ts",
+    "src/lib/__tests__/wytheScanView.test.ts"
   ],
   "exclude": ["node_modules"]
 }

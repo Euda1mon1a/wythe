@@ -776,9 +776,11 @@ export const atlasApi = {
   getPluginInventory: () => get<PluginInventory>('/plugins'),
   listScanViews: (targetSlug: string) =>
     get<PluginViewListResponse>(`/scans/${encodeURIComponent(targetSlug)}/views`),
-  getScanView: (targetSlug: string, viewKey: string) =>
+  /** `expectedDigest` comes from `getScan` or `triggerScan`, which both read the non-strict scan. */
+  getScanView: (targetSlug: string, viewKey: string, expectedDigest: string) =>
     get<PluginViewRead>(
-      `/scans/${encodeURIComponent(targetSlug)}/views/${encodeURIComponent(viewKey)}`,
+      `/scans/${encodeURIComponent(targetSlug)}/views/${encodeURIComponent(viewKey)}` +
+        `?strict=false&expected_digest=${encodeURIComponent(expectedDigest)}`,
     ),
   listStackProfiles: () => get<StackProfileRead[]>('/adapters/profiles'),
   detectStack: (repoPath: string) =>

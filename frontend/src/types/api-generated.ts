@@ -423,7 +423,10 @@ export interface paths {
         };
         /**
          * Read Target Plugin View
-         * @description Compute one plugin view over the cached strict scan of this target (read-only).
+         * @description Compute one plugin view over the shared scan of this target (read-only).
+         *
+         *     `expected_digest` is the `content_digest` of the scan the caller is showing. Pass the same
+         *     `strict` as that scan: ratchets and rulings can give the two modes different digests.
          */
         get: operations["read_target_plugin_view_api_v1_scans__target_slug__views__view_key__get"];
         put?: never;
@@ -3913,6 +3916,22 @@ export interface components {
             summary: string;
             reference: components["schemas"]["UnderstandingReference"];
         };
+        /**
+         * ScanDigestConflictRead
+         * @description HTTP 409 body: the caller asked for one scan and the server now holds another (#156).
+         */
+        ScanDigestConflictRead: {
+            /** Detail */
+            detail: string;
+            /** Target Slug */
+            target_slug: string;
+            /** Expected Digest */
+            expected_digest: string;
+            /** Current Digest */
+            current_digest: string;
+            /** Source Commit */
+            source_commit: string;
+        };
         /** ScanSnapshotSummary */
         ScanSnapshotSummary: {
             /** Id */
@@ -6497,7 +6516,10 @@ export interface operations {
     };
     read_target_plugin_view_api_v1_scans__target_slug__views__view_key__get: {
         parameters: {
-            query?: never;
+            query?: {
+                strict?: boolean;
+                expected_digest?: string | null;
+            };
             header?: never;
             path: {
                 target_slug: string;
@@ -6514,6 +6536,15 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["PluginViewRead"];
+                };
+            };
+            /** @description The current scan does not have the `expected_digest`. */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ScanDigestConflictRead"];
                 };
             };
             /** @description Validation Error */

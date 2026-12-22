@@ -9,7 +9,7 @@ from typing import Annotated, Any
 
 from fastapi import APIRouter, Depends, HTTPException, Query
 from fastapi import Path as PathParam
-from fastapi.responses import PlainTextResponse
+from fastapi.responses import JSONResponse, PlainTextResponse
 from pydantic import BeforeValidator
 from sqlalchemy.orm import Session
 
@@ -31,6 +31,7 @@ from app.schemas.atlas import (
     PluginViewSummary,
     RatchetBaselineRead,
     RatchetCaptureRequest,
+    ScanDigestConflictRead,
     ScanSnapshotSummary,
     ScanStatusRead,
     SnapshotComparisonReport,
@@ -378,13 +379,28 @@ def list_target_plugin_views(target_slug: str, db: DbSession) -> PluginViewListR
     )
 
 
-@router.get("/{target_slug}/views/{view_key}", response_model=PluginViewRead)
+@router.get(
+    "/{target_slug}/views/{view_key}",
+    response_model=PluginViewRead,
+    responses={
+        409: {
+            "model": ScanDigestConflictRead,
+            "description": "The current scan does not have the `expected_digest`.",
+        }
+    },
+)
 def read_target_plugin_view(
     target_slug: str,
     view_key: Annotated[str, PathParam(pattern=r"^[a-z][a-z0-9-]{0,63}$")],
     db: DbSession,
-) -> PluginViewRead:
-    """Compute one plugin view over the cached strict scan of this target (read-only)."""
+    strict: BoolFlag = True,
+    expected_digest: Annotated[str | None, Query(min_length=1, max_length=128)] = None,
+) -> PluginViewRead | JSONResponse:
+    """Compute one plugin view over the shared scan of this target (read-only).
+
+    `expected_digest` is the `content_digest` of the scan the caller is showing. Pass the same
+    `strict` as that scan: ratchets and rulings can give the two modes different digests.
+    """
     target = get_target_by_slug(db, target_slug)
     if target is None:
         raise HTTPException(status_code=404, detail=f"Target '{target_slug}' not found")
@@ -399,7 +415,20 @@ def read_target_plugin_view(
                 "it (see `wythe plugins`) and restart `wythe serve`."
             ),
         )
-    report = _shared_scan(db, target, strict=True)
+    report = _shared_scan(db, target, strict=strict)
+    if expected_digest is not None and expected_digest != report.content_digest:
+        conflict = ScanDigestConflictRead(
+            detail=(
+                f"The current scan of '{target.slug}' is {report.content_digest}, not the "
+                f"requested {expected_digest}. Load the current scan, then ask for "
+                f"'{view_key}' again."
+            ),
+            target_slug=target.slug,
+            expected_digest=expected_digest,
+            current_digest=report.content_digest,
+            source_commit=report.source_commit,
+        )
+        return JSONResponse(status_code=409, content=conflict.model_dump(mode="json"))
     try:
         payload = run_plugin_view(Path(target.repo_path).resolve(), report, registered)
     except ValueError as exc:

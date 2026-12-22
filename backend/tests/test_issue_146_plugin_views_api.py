@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 from pathlib import Path
 from typing import Any
 
@@ -19,6 +20,7 @@ from app.adapters.plugin_registry import (
     run_plugin_view,
 )
 from app.main import create_app
+from app.models import RatchetBaseline
 from app.schemas.atlas import TargetProjectCreate
 from app.services.governance_service import get_target_by_slug, register_target
 from app.services.scanner_service import run_target_scan
@@ -127,6 +129,98 @@ def test_views_api_serves_hub_topology_bound_to_scan_identity(
         assert client.get("/api/v1/scans/missing/views/hub-topology").status_code == 404
 
 
+def test_view_refuses_to_answer_for_another_scan(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, db_session: Session
+) -> None:
+    """Scan A becomes scan B on the same target and commit: B is never served as A (#156)."""
+    repo = write_hub_fixture(tmp_path / "repo")
+    monkeypatch.setattr(
+        "app.api.routes.scans.collect_enabled_plugin_views",
+        lambda **kw: collect_enabled_plugin_views(plugins=[PLUGIN_SPEC], **kw),
+    )
+    register_target(db_session, TargetProjectCreate(slug="ab", name="AB", repo_path=str(repo)))
+    view_url = "/api/v1/scans/ab/views/hub-topology"
+    with TestClient(create_app()) as client:
+
+        def view(digest: str, **params: str) -> Any:
+            return client.get(view_url, params={"expected_digest": digest, **params})
+
+        scan_a = client.get("/api/v1/scans/ab?strict=true").json()
+        assert view(scan_a["content_digest"]).status_code == 200
+
+        (repo / "backend" / "app" / "lockers.py").write_text(
+            "from fastapi import APIRouter\n"
+            "router = APIRouter()\n\n"
+            "@router.get('/api/v1/lockers')\n"
+            "def list_lockers():\n"
+            "    return []\n",
+            encoding="utf-8",
+        )
+        scan_b = client.get("/api/v1/scans/ab?strict=true").json()
+        assert scan_b["source_commit"] == scan_a["source_commit"]
+        assert scan_b["content_digest"] != scan_a["content_digest"]
+
+        refused = view(scan_a["content_digest"])
+        assert refused.status_code == 409
+        body = refused.json()
+        assert body["expected_digest"] == scan_a["content_digest"]
+        assert body["current_digest"] == scan_b["content_digest"]
+        assert body["source_commit"] == scan_b["source_commit"]
+        for digest in (scan_a["content_digest"], scan_b["content_digest"]):
+            assert digest in body["detail"]
+        assert view(scan_b["content_digest"]).json()["content_digest"] == scan_b["content_digest"]
+        assert client.get(view_url).json()["content_digest"] == scan_b["content_digest"]
+
+
+def test_view_can_match_the_non_strict_scan_the_viewer_shows(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, db_session: Session
+) -> None:
+    """A ratchet gives the viewer's scan its own digest; the view must be able to match it."""
+    repo = write_hub_fixture(tmp_path / "repo")
+    (repo / "frontend" / "src" / "app" / "lockers").mkdir(parents=True)
+    (repo / "frontend" / "src" / "app" / "lockers" / "page.tsx").write_text(
+        "export default function Lockers() {\n"
+        "  void fetch('/api/v1/no-such-lockers');\n"
+        "  return <main>Lockers</main>;\n"
+        "}\n",
+        encoding="utf-8",
+    )
+    monkeypatch.setattr(
+        "app.api.routes.scans.collect_enabled_plugin_views",
+        lambda **kw: collect_enabled_plugin_views(plugins=[PLUGIN_SPEC], **kw),
+    )
+    register_target(db_session, TargetProjectCreate(slug="rat", name="Rat", repo_path=str(repo)))
+    target = get_target_by_slug(db_session, "rat")
+    assert target is not None
+    report = run_target_scan(db_session, target, strict_gate=True, persist_snapshot=False)
+    db_session.add_all(
+        RatchetBaseline(
+            target_id=target.id,
+            rule_code=row.rule_code,
+            max_allowed_count=row.observed_count,
+            recorded_commit=report.source_commit,
+            recorded_by="operator",
+            recorded_at=report.observed_at,
+        )
+        for row in report.gate.rule_counts
+        if row.observed_count and row.blocks_gate
+    )
+    db_session.commit()
+    view_url = "/api/v1/scans/rat/views/hub-topology"
+    with TestClient(create_app()) as client:
+        shown = client.get("/api/v1/scans/rat").json()
+        assert shown["gate"]["verdict"] == "RATCHET_PASS"
+        assert shown["content_digest"] != report.content_digest
+        params = {"expected_digest": shown["content_digest"]}
+        matched = client.get(view_url, params={**params, "strict": "false"})
+        assert matched.status_code == 200, matched.text
+        assert matched.json()["content_digest"] == shown["content_digest"]
+        assert client.get(view_url, params=params).status_code == 409
+        # Sealing a snapshot returns the same digest, so the map stays valid beside it.
+        sealed = client.post("/api/v1/scans/rat").json()
+        assert sealed["content_digest"] == shown["content_digest"]
+
+
 def test_mcp_hub_topology_readback_and_hub_narrowing(db_session: Session, tmp_path: Path) -> None:
     repo = write_hub_fixture(tmp_path / "repo")
     register_target(db_session, TargetProjectCreate(slug="hubmcp", name="Hub MCP", repo_path=str(repo)))
@@ -137,5 +231,12 @@ def test_mcp_hub_topology_readback_and_hub_narrowing(db_session: Session, tmp_pa
     narrowed = handle_mcp_hub_topology(db_session, {"target": "hubmcp", "hub": "inbox", "format": "json"})
     assert '"id": "hub:inbox"' in narrowed["content"][0]["text"]
     assert '"id": "hub:shifts"' not in narrowed["content"][0]["text"].split('"surfaces"')[0]
+    target = get_target_by_slug(db_session, "hubmcp")
+    assert target is not None
+    report = run_target_scan(db_session, target, strict_gate=True, persist_snapshot=False)
+    assert f"`content_digest` `{report.content_digest}`" in text
+    source_scan = json.loads(narrowed["content"][0]["text"])["scan"]
+    assert source_scan["content_digest"] == report.content_digest
+    assert source_scan["source_commit"] == report.source_commit
     with pytest.raises(ValueError, match="Unknown hub"):
         handle_mcp_hub_topology(db_session, {"target": "hubmcp", "hub": "nowhere"})

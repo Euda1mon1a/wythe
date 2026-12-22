@@ -1198,6 +1198,16 @@ class PluginViewRead(StrictSchema):
     payload: dict[str, Any] = Field(default_factory=dict)
 
 
+class ScanDigestConflictRead(StrictSchema):
+    """HTTP 409 body: the caller asked for one scan and the server now holds another (#156)."""
+
+    detail: str
+    target_slug: str
+    expected_digest: str
+    current_digest: str
+    source_commit: str
+
+
 class OpenLineageTargetInfo(StrictSchema):
     slug: str
     name: str

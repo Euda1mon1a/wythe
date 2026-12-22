@@ -12,9 +12,11 @@ import {
   type RatchetCaptureRequest,
   type RulePolicyUpdate,
   type TargetProjectCreate,
+  type TruthAtlasReport,
   type UiFocusStatePayload,
 } from '@/api/atlas';
 import { ApiRequestError } from '@/lib/api';
+import { scanViewQuery } from '@/lib/wytheScanView';
 
 export const atlasKeys = {
   targets: ['targets'] as const,
@@ -111,14 +113,27 @@ export function useScanViews(slug: string) {
   });
 }
 
-/** One plugin view, keyed by the scan digest so a rescan refetches it. */
+/** One plugin view of exactly the scan `scanDigest` names; any other scan is an error (#156). */
 export function useScanView(slug: string, viewKey: string, scanDigest: string, enabled: boolean) {
   return useQuery({
-    queryKey: atlasKeys.scanView(slug, viewKey, scanDigest),
-    queryFn: () => atlasApi.getScanView(slug, viewKey),
+    ...scanViewQuery(atlasKeys.scanView(slug, viewKey, scanDigest), scanDigest, () =>
+      atlasApi.getScanView(slug, viewKey, scanDigest),
+    ),
     enabled: Boolean(slug && viewKey && scanDigest) && enabled,
-    staleTime: Infinity,
-    retry: false,
+  });
+}
+
+/** Load the current scan after a digest mismatch, then its views. */
+export function useReloadScan(slug: string) {
+  const qc = useQueryClient();
+  return useMutation({
+    mutationFn: async () => {
+      const shown = () => qc.getQueryData<TruthAtlasReport>(atlasKeys.scan(slug))?.content_digest;
+      const before = shown();
+      await qc.refetchQueries({ queryKey: atlasKeys.scan(slug), exact: true });
+      // A new digest gives each view a new key, which fetches by itself.
+      if (shown() === before) await qc.refetchQueries({ queryKey: ['scan-view', slug] });
+    },
   });
 }
 

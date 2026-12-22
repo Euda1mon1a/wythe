@@ -2,8 +2,9 @@
 
 import { useCallback, useEffect, useMemo, useRef, useState, type KeyboardEvent } from 'react';
 import type { BoundaryFinding, TruthAtlasReport } from '@/api/atlas';
-import { usePluginInventory, useScanView, useScanViews } from '@/hooks/useAtlas';
+import { usePluginInventory, useReloadScan, useScanView, useScanViews } from '@/hooks/useAtlas';
 import { viewPluginGuidance } from '@/lib/wythePlugins';
+import { isScanDigestMismatch } from '@/lib/wytheScanView';
 import {
   HUB_MAP_COLUMNS,
   HUB_TOPOLOGY_VIEW_KEY,
@@ -42,6 +43,7 @@ export function HubSurfaceMapView(props: HubSurfaceMapViewProps) {
   const pluginInventory = usePluginInventory();
   const available = Boolean(views.data?.views?.some((v) => v.key === HUB_TOPOLOGY_VIEW_KEY));
   const view = useScanView(activeSlug, HUB_TOPOLOGY_VIEW_KEY, report.content_digest, available);
+  const reloadScan = useReloadScan(activeSlug);
   const parsed = useMemo(() => (view.data ? parseHubTopology(view.data.payload) : null), [view.data]);
   const topology = parsed?.topology ?? null;
   const lineage = useMemo(() => (topology ? computeHubLineage(topology, hubFocusId) : null), [topology, hubFocusId]);
@@ -162,6 +164,27 @@ export function HubSurfaceMapView(props: HubSurfaceMapViewProps) {
     );
   }
   if (view.isLoading) return <p className="font-mono text-xs text-slate-300">Rolling up hubs, surfaces and lineage…</p>;
+  if (isScanDigestMismatch(view.error)) {
+    return (
+      <section
+        role="alert"
+        aria-labelledby="hub-map-other-scan"
+        className="space-y-2 border border-amber-500/50 bg-amber-950/20 p-5 font-mono text-xs text-slate-300"
+      >
+        <h2 id="hub-map-other-scan" className="text-sm font-semibold text-slate-100">This hub map belongs to a different scan</h2>
+        <p>The repository or its rules changed after this page loaded its scan, so the map is not shown here.</p>
+        <p className="break-all text-slate-400">{(view.error as Error).message}</p>
+        <button
+          type="button"
+          disabled={reloadScan.isPending}
+          onClick={() => reloadScan.mutate()}
+          className="min-h-6 border border-slate-700 bg-slate-900 px-2 py-0.5 text-slate-200 hover:border-teal-400 hover:text-teal-200 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-teal-400 disabled:opacity-50"
+        >
+          {reloadScan.isPending ? 'Loading the current scan…' : 'Load the current scan'}
+        </button>
+      </section>
+    );
+  }
   if (view.error || parsed?.error || !topology || !columns || !lookups) {
     const msg = parsed?.error ?? (view.error as Error | null)?.message ?? 'No hub topology returned.';
     return <p role="alert" className="border border-rose-500/30 bg-rose-950/20 p-4 font-mono text-xs text-rose-300">{msg}</p>;
