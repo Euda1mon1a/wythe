@@ -7,7 +7,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
-from app.adapters.treesitter_engine import _get_parser, has_treesitter
+from app.adapters.treesitter_engine import _get_parser, has_treesitter, parse_ts_source
 from app.adapters.ts_workspace import (
     WorkspaceResolver,
     extract_ts_dynamic_imports,
@@ -172,7 +172,7 @@ def parse_trpc_routers(file_path: Path, txt: str) -> list[ParsedTrpcRouter]:
         parser = _get_parser("tsx" if is_tsx else "ts")
         if parser is not None:
             raw = txt.encode("utf-8")
-            tree = parser.parse(raw)
+            tree = parse_ts_source(parser, raw)
 
             def _node_txt(n: Any) -> str:
                 return raw[n.start_byte : n.end_byte].decode("utf-8", errors="replace")

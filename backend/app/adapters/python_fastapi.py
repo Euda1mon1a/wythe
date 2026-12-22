@@ -1111,7 +1111,7 @@ class PythonFastApiAdapter:
                 return pairs
 
             # 2. Manipulate -> Manipulate (module imports + called symbols)
-            for imp in pm.imported_modules:
+            for imp in sorted(pm.imported_modules):  # the first import names the edge's evidence
                 for target_nid, note in import_resolver.targets(imp, pm):
                     add_edge(
                         nid,
@@ -1122,7 +1122,7 @@ class PythonFastApiAdapter:
                         symbol_links=_helper_links(target_nid),
                     )
 
-            for called_sym in pm.symbol_calls:
+            for called_sym in sorted(pm.symbol_calls):
                 defs = symbol_to_defining_nodes.get(called_sym, [])
                 if len(defs) == 1:
                     add_edge(

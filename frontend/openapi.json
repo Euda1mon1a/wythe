@@ -420,6 +420,49 @@
         }
       }
     },
+    "/api/v1/scans/{target_slug}/status": {
+      "get": {
+        "tags": [
+          "scans"
+        ],
+        "summary": "Read Scan Status",
+        "description": "Say whether this target is being scanned, since when, and its last completed scan.",
+        "operationId": "read_scan_status_api_v1_scans__target_slug__status_get",
+        "parameters": [
+          {
+            "name": "target_slug",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Target Slug"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ScanStatusRead"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/api/v1/scans/{target_slug}/history": {
       "get": {
         "tags": [
@@ -1294,7 +1337,7 @@
           "scans"
         ],
         "summary": "Read Target Plugin View",
-        "description": "Compute one plugin view over the cached strict scan of this target (read-only).",
+        "description": "Compute one plugin view over the shared scan of this target (read-only).\n\n`expected_digest` is the `content_digest` of the scan the caller is showing. Pass the same\n`strict` as that scan: ratchets and rulings can give the two modes different digests.",
         "operationId": "read_target_plugin_view_api_v1_scans__target_slug__views__view_key__get",
         "parameters": [
           {
@@ -1315,6 +1358,34 @@
               "pattern": "^[a-z][a-z0-9-]{0,63}$",
               "title": "View Key"
             }
+          },
+          {
+            "name": "strict",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "boolean",
+              "default": true,
+              "title": "Strict"
+            }
+          },
+          {
+            "name": "expected_digest",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string",
+                  "minLength": 1,
+                  "maxLength": 128
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Expected Digest"
+            }
           }
         ],
         "responses": {
@@ -1324,6 +1395,16 @@
               "application/json": {
                 "schema": {
                   "$ref": "#/components/schemas/PluginViewRead"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "The current scan does not have the `expected_digest`.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ScanDigestConflictRead"
                 }
               }
             }
@@ -10947,6 +11028,41 @@
         "title": "RuntimeProvenanceEvaluation",
         "description": "Section B: Explicit source -> artifact -> install -> host -> process -> consumer join."
       },
+      "ScanDigestConflictRead": {
+        "properties": {
+          "detail": {
+            "type": "string",
+            "title": "Detail"
+          },
+          "target_slug": {
+            "type": "string",
+            "title": "Target Slug"
+          },
+          "expected_digest": {
+            "type": "string",
+            "title": "Expected Digest"
+          },
+          "current_digest": {
+            "type": "string",
+            "title": "Current Digest"
+          },
+          "source_commit": {
+            "type": "string",
+            "title": "Source Commit"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "detail",
+          "target_slug",
+          "expected_digest",
+          "current_digest",
+          "source_commit"
+        ],
+        "title": "ScanDigestConflictRead",
+        "description": "HTTP 409 body: the caller asked for one scan and the server now holds another (#156)."
+      },
       "ScanSnapshotSummary": {
         "properties": {
           "id": {
@@ -11017,6 +11133,72 @@
           "warning_finding_count"
         ],
         "title": "ScanSnapshotSummary"
+      },
+      "ScanStatusRead": {
+        "properties": {
+          "target_slug": {
+            "type": "string",
+            "title": "Target Slug"
+          },
+          "running": {
+            "type": "boolean",
+            "title": "Running"
+          },
+          "running_since": {
+            "anyOf": [
+              {
+                "type": "string",
+                "format": "date-time"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Running Since"
+          },
+          "running_seconds": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Running Seconds"
+          },
+          "last_completed_at": {
+            "anyOf": [
+              {
+                "type": "string",
+                "format": "date-time"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Last Completed At"
+          },
+          "last_completed_digest": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Last Completed Digest"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "target_slug",
+          "running"
+        ],
+        "title": "ScanStatusRead",
+        "description": "Whether this Wythe process is scanning a target now, and its last completed scan (#159).\n\n`running` covers scans in the answering process only: a CLI scan in another terminal is\nnot visible here. The last completed scan also counts sealed snapshots in the database."
       },
       "SnapshotComparisonReport": {
         "properties": {

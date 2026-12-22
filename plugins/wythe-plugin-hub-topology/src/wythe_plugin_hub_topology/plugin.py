@@ -123,10 +123,21 @@ def handle_mcp_hub_topology(session: Any, args: dict[str, Any]) -> dict[str, Any
     hub = str(args.get("hub") or "").strip()
     if hub:
         payload = _narrow(payload, hub)
+    # The same scan identity `GET .../views/hub-topology` returns beside its payload (#156).
+    scan = {
+        "content_digest": report.content_digest,
+        "source_commit": report.source_commit,
+        "observed_at": report.observed_at.isoformat(),
+        "worktree_dirty": report.worktree_dirty,
+    }
     if str(args.get("format") or "markdown") == "json":
-        text = json.dumps(payload, indent=2)
+        text = json.dumps({**payload, "scan": scan}, indent=2)
     else:
-        text = render_hub_topology_markdown(payload)
+        text = (
+            f"{render_hub_topology_markdown(payload)}\n\n"
+            f"Source scan: `content_digest` `{scan['content_digest']}`, commit "
+            f"`{scan['source_commit']}`, observed {scan['observed_at']}."
+        )
     return {"content": [{"type": "text", "text": text}], "isError": False}
 
 

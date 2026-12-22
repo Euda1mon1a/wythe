@@ -21,6 +21,7 @@ import httpx
 from sqlalchemy.orm import Session
 
 from app.core.clock import utc_now
+from app.models import TargetProject
 from app.schemas.atlas import (
     AskChatTurn,
     AskEnginesRead,
@@ -30,6 +31,7 @@ from app.schemas.atlas import (
     InvestigationTurnCreate,
     LlmNodePointer,
     OnDeviceEngineStatus,
+    TruthAtlasReport,
 )
 from app.services.apple_fm_service import (
     check_apple_engine_status,
@@ -1863,10 +1865,23 @@ def _run_local_chat_completion(
     raise RuntimeError(f"Local model `{model_id}` returned an empty completion.")
 
 
+def _scan_for_question(session: Session, target: TargetProject) -> TruthAtlasReport:
+    """Read the shared strict scan a question needs, waiting on one that is already running."""
+    try:
+        return get_or_run_cached_scan(session, target, strict_gate=True)
+    except Exception as exc:
+        raise RuntimeError(
+            f"The scan of `{target.slug}` failed ({type(exc).__name__}: {exc}), so this question "
+            "was not sent to a model. Ask it again to retry the scan."
+        ) from exc
+
+
 def ask_wythe_with_live_context(session: Session, payload: AskWytheRequest) -> AskWytheResponse:
     """Answer an architectural question grounded in live 3D X-Ray focus + lineage cone."""
     req_sid = (payload.session_id or "").strip() or None
     req_target = (payload.target_slug or "").strip() or None
+    asked_target = get_target_by_slug(session, req_target) if req_target else None
+    asked_report: TruthAtlasReport | None = None
     if req_sid is not None:
         existing_inv = get_investigation_session(req_sid)
         if existing_inv is not None:
@@ -1875,20 +1890,26 @@ def ask_wythe_with_live_context(session: Session, payload: AskWytheRequest) -> A
                     f"Session `{req_sid}` belongs to target `{existing_inv.target_slug}`, "
                     f"not `{req_target}`."
                 )
-        elif req_target and get_target_by_slug(session, req_target) is not None:
+        elif asked_target is not None:
+            asked_report = _scan_for_question(session, asked_target)
             create_or_reopen_investigation(
                 session,
                 InvestigationCreateRequest(
-                    target_slug=req_target,
+                    target_slug=asked_target.slug,
                     session_id=req_sid,
                     client_id=payload.client_id,
                 ),
+                precomputed_report=asked_report,
             )
+    if asked_target is not None and asked_report is None:
+        asked_report = _scan_for_question(session, asked_target)
 
+    # One report answers the whole question, so a tree that is being edited is not scanned again.
     focus = explain_ui_focus(
         session,
         target_override=payload.target_slug,
         session_id=req_sid,
+        precomputed_report=asked_report,
     )
     if req_sid is not None:
         existing_after = get_investigation_session(req_sid)
@@ -1898,7 +1919,7 @@ def ask_wythe_with_live_context(session: Session, payload: AskWytheRequest) -> A
                 f"not `{focus.active_slug}`."
             )
     target = get_target_by_slug(session, focus.active_slug)
-    report = get_or_run_cached_scan(session, target, strict_gate=True) if target else None
+    report = asked_report or (_scan_for_question(session, target) if target else None)
     ev_identity = focus.evidence_identity or (build_evidence_identity(report) if report else None)
 
     eff_sid = req_sid or focus.session_id

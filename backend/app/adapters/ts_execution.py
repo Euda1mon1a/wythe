@@ -7,17 +7,25 @@ its barrel, including their top-level initializers and registration calls.
 
 from __future__ import annotations
 
+import re
 from dataclasses import dataclass
 from typing import Any
 
-from app.adapters.treesitter_engine import _get_parser, _unwrap_cst_expr, has_treesitter
+from app.adapters.treesitter_engine import (
+    _get_parser,
+    _unwrap_cst_expr,
+    has_treesitter,
+    parse_ts_source,
+)
+
+_IMPORT_TYPE_RE = re.compile(rb"""import\s*\(\s*(?P<quote>['"])(?P<spec>[^'"\\\r\n]+)(?P=quote)""")
 
 
 def _parse(source: str) -> tuple[bytes, Any] | None:
     if not has_treesitter():
         return None
     raw = source.encode("utf-8")
-    root = _get_parser("tsx").parse(raw).root_node
+    root = parse_ts_source(_get_parser("tsx"), raw).root_node
     return None if root.has_error else (raw, root)
 
 
@@ -268,6 +276,9 @@ def dynamic_imports(source: str) -> list[tuple[str | None, str]] | None:
                     if "\\" not in literal:
                         spec = literal[1:-1]
                 result.append((spec, _selected_export(raw, node) if function.type == "import" else "*"))
+        elif node.type == "index_type_query" and (masked := _IMPORT_TYPE_RE.match(raw, node.start_byte)):
+            # `parse_ts_source` reads `import('./m').T[]` as `keyof _.T[]`; link it like `import('./m').T`.
+            result.append((masked["spec"].decode("utf-8"), "*"))
         for child in node.named_children:
             walk(child)
 

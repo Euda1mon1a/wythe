@@ -242,12 +242,19 @@ protocols simultaneously on one plugin object:
   Handlers receive a detached report copy. The payload must be a JSON
   object under 8 MiB that names its own `schema`, and a handler fault
   returns HTTP 502 instead of a partial payload. The first plugin to
-  declare a key serves it.
+  declare a key serves it. `?expected_digest=` asks for the view of one
+  exact scan: if the current scan differs, the answer is HTTP 409 naming
+  both digests. The default is the strict scan; pass `strict=false` when
+  the digest came from a non-strict one.
 - **Fault isolation**: Plugins execute in deterministic name order. If
   an installed plugin raises an exception, Wythe isolates the failure
   (rolling back partial list mutations) and appends a diagnostic scan
   note instead of crashing core `wythe scan` / `wythe gate` (unless
   strict plugin mode is requested).
+- **No scans from a second thread**: Overlapping requests for one
+  target share a running scan. A hook must not start a thread that asks
+  Wythe for a scan and then wait for it: that thread would wait on the
+  scan the hook is part of. Asking on the hook's own thread is safe.
 
 ### Optional First-Party Companion Packages (`plugins/wythe-plugin-*`)
 

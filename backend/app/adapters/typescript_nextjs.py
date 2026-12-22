@@ -37,6 +37,7 @@ from app.adapters.treesitter_engine import (
     extract_ts_http_calls_cst,
     is_resolvable_url_const_value,
     is_same_origin_url_path,
+    parse_ts_source,
     resolve_url_const_head,
 )
 from app.adapters.ts_reachability import (
@@ -70,11 +71,11 @@ _IMPORT_RE = re.compile(
     re.MULTILINE,
 )
 _REEXPORT_NAMED_RE = re.compile(
-    r"""export\s*\{(?P<names>[^}]+)\}\s*from\s*['"](?P<spec>[^'"]+)['"]""",
+    r"""export\s*(?:type\s*)?\{(?P<names>[^}]+)\}\s*from\s*['"](?P<spec>[^'"]+)['"]""",
     re.MULTILINE,
 )
 _REEXPORT_STAR_RE = re.compile(
-    r"""export\s*\*\s*from\s*['"](?P<spec>[^'"]+)['"]""",
+    r"""export\s*(?:type\s*)?\*\s*(?:as\s+[\w$]+\s*)?from\s*['"](?P<spec>[^'"]+)['"]""",
     re.MULTILINE,
 )
 _HTTP_CALL_START_RE = re.compile(
@@ -2011,7 +2012,7 @@ def _cst_dynamic_method_lines(source: str, *, is_tsx: bool = True) -> set[int]:
     if parser is None:
         return set()
     raw = source.encode("utf-8")
-    tree = parser.parse(raw)
+    tree = parse_ts_source(parser, raw)
     dyn_lines: set[int] = set()
 
     stack: list[tuple[Any, int]] = [(tree.root_node, 0)]
@@ -2070,7 +2071,7 @@ def _extract_ts_http_calls_cst_mounts(
     if parser is None:
         return []
     raw = source.encode("utf-8")
-    tree = parser.parse(raw)
+    tree = parse_ts_source(parser, raw)
     found: list[tuple[str, str, int]] = []
     init_consts = dict(url_consts or {})
     init_blocked = frozenset(_collect_cst_imported_idents(raw, tree.root_node) - set(init_consts))
@@ -2686,7 +2687,7 @@ def _is_pure_barrel_ts(clean_txt: str, *, is_tsx: bool = True) -> bool:
         return True
     parser = _get_parser("tsx" if is_tsx else "ts")
     if parser is not None:
-        tree = parser.parse(clean_txt.encode("utf-8"))
+        tree = parse_ts_source(parser, clean_txt.encode("utf-8"))
         if tree.root_node.has_error:
             return False
         for ch in tree.root_node.named_children:
@@ -2723,7 +2724,7 @@ def _check_ts_syntax_complete(raw_txt: str, suffix: str) -> bool:
     """Return False when CST parsing (or fallback delimiter balance) finds TS/JS syntax errors."""
     parser = _get_parser("ts" if suffix in (".ts", ".mjs") else "tsx")
     if parser is not None:
-        return not parser.parse(raw_txt.encode("utf-8")).root_node.has_error
+        return not parse_ts_source(parser, raw_txt.encode("utf-8")).root_node.has_error
     # Linear fallback delimiter/string/comment check when Tree-sitter is absent.
     is_jsx = suffix in (".tsx", ".jsx")
     i, n = 0, len(raw_txt)

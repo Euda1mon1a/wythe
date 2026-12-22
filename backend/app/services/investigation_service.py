@@ -12,9 +12,12 @@ import stat
 import subprocess
 import sys
 import threading
+import time
 import uuid
 from collections import OrderedDict
-from collections.abc import Sequence
+from collections.abc import Iterator, Sequence
+from contextlib import contextmanager
+from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any, Final
@@ -32,7 +35,7 @@ from app.adapters.plugin_registry import (
     get_active_stratum_artifacts,
     run_stratum_expand_plugins,
 )
-from app.core.clock import utc_now, utc_today
+from app.core.clock import utc_now, utc_today, valid_until_from
 from app.core.config import load_settings
 from app.core.safe_git import SafeGitError, run_safe_git, validate_git_dir_containment
 from app.models import ScanSnapshot, TargetProject
@@ -57,6 +60,8 @@ from app.schemas.atlas import (
     InvestigationTurnCreate,
     InvestigationTurnRead,
     RetentionPolicyRead,
+    ScanStatusRead,
+    TargetProjectRead,
     TruthAtlasReport,
     ValidatedReferenceRead,
     ViewportCommandReceiptRead,
@@ -73,7 +78,11 @@ from app.services.portable_config_service import (
     _load_target_governance_extras,
     load_target_governance_overrides,
 )
-from app.services.scanner_service import run_target_scan
+from app.services.scanner_service import (
+    _compute_zoom1_content_digest,
+    _resolve_git_commit,
+    run_target_scan,
+)
 from app.services.source_peek_service import is_blocked_secret_path
 
 MAX_INVESTIGATION_SESSIONS: Final[int] = 64
@@ -91,9 +100,12 @@ _SKIP_WALK_DIRS: Final[frozenset[str]] = frozenset(
         ".pytest_cache",
         ".ruff_cache",
         ".mypy_cache",
-        "dist",
-        "build",
     }
+)
+# Build output is left out of the tree fingerprint, except the source types that scans do read there.
+_BUILD_OUTPUT_DIRS: Final[frozenset[str]] = frozenset({"build", "dist"})
+_SCANNED_BUILD_SUFFIXES: Final[frozenset[str]] = frozenset(
+    {".go", ".js", ".prisma", ".proto", ".py", ".rs", ".sql", ".swift", ".ts", ".vue"}
 )
 _INVESTIGATION_LOCK = threading.RLock()
 _INITIALIZED_DB_INODES: set[tuple[str, int]] = set()
@@ -106,6 +118,31 @@ _PLUGIN_DISCOVERY_CACHE: OrderedDict[
 ] = OrderedDict()
 _PLUGIN_DISCOVERY_CACHE_MAX: Final[int] = 32
 _REPORT_TREE_SHA_BY_DIGEST: OrderedDict[tuple[str, str], str] = OrderedDict()
+
+
+@dataclass(eq=False)
+class _RunningScan:
+    """One scan in progress. Holds plain values only, never a Session or an ORM row."""
+
+    target_slug: str
+    repo_path: str
+    strict_gate: bool
+    owner: threading.Thread
+    started_at: datetime
+    started_monotonic: float
+    done: threading.Event = field(default_factory=threading.Event)
+    report: TruthAtlasReport | None = None
+    error: Exception | None = None
+
+
+# Both guarded by `_INVESTIGATION_LOCK`. `_RUNNING_SCANS` is every scan this process is doing;
+# `_JOINABLE_SCANS` maps a scan cache key to the one an identical request may wait on (#159).
+_RUNNING_SCANS: list[_RunningScan] = []
+_JOINABLE_SCANS: dict[tuple[object, ...], _RunningScan] = {}
+_LAST_COMPLETED_SCANS: OrderedDict[tuple[str, str], tuple[datetime, str]] = OrderedDict()
+_LAST_COMPLETED_MAX: Final[int] = 64
+# A finished scan wakes its waiters at once; this only bounds how long a dead one goes unnoticed.
+_JOIN_POLL_SECONDS: Final[float] = 1.0
 
 
 def _record_report_tree_sha(repo_root: Path, content_digest: str, tree_sha: str) -> None:
@@ -139,6 +176,7 @@ def clear_scan_reuse_cache() -> None:
         _SCAN_REUSE_CACHE.clear()
         _PLUGIN_DISCOVERY_CACHE.clear()
         _ANALYZER_FILE_HASH_CACHE.clear()
+        _LAST_COMPLETED_SCANS.clear()
         _SCAN_CACHE_STATS["hits"] = 0
         _SCAN_CACHE_STATS["misses"] = 0
 
@@ -587,15 +625,22 @@ def _read_git_head_identity(git_marker: Path) -> tuple[str, bytes]:
 
 
 def _compute_repo_tree_fingerprint_and_mtime(repo_root: Path) -> tuple[str, bool, int]:
-    """Compute SHA-256 content/stat/symlink tree fingerprint plus max observed mtime_ns without spawning git."""
+    """Compute SHA-256 content/stat/symlink tree fingerprint plus max observed mtime_ns.
+
+    Reads HEAD from `.git` itself, and spawns git only when that cannot name the commit a scan
+    would report: a target inside a larger repository, or a ref format such as reftable.
+    """
     resolved = repo_root.resolve()
     git_marker = resolved / ".git"
     is_git = git_marker.exists() and not git_marker.is_symlink()
     hasher = hashlib.sha256()
+    head_sha = ""
     if is_git:
-        _, head_bytes = _read_git_head_identity(git_marker)
+        head_sha, head_bytes = _read_git_head_identity(git_marker)
         if head_bytes:
             hasher.update(b"GIT_HEAD|" + head_bytes + b"\n")
+    if not head_sha and any((base / ".git").exists() for base in (resolved, *resolved.parents)):
+        hasher.update(b"GIT_COMMIT|" + _resolve_git_commit(resolved).encode() + b"\n")
 
     max_mtime_ns = 0
     try:
@@ -605,11 +650,11 @@ def _compute_repo_tree_fingerprint_and_mtime(repo_root: Path) -> tuple[str, bool
 
     bytes_read = 0
     max_inline_bytes = 2_000_000
-    stack: list[Path] = [resolved]
+    stack: list[tuple[Path, bool]] = [(resolved, False)]
     files: list[tuple[str, Path, os.stat_result]] = []
     symlinks: list[tuple[str, str]] = []
     while stack:
-        cur_dir = stack.pop()
+        cur_dir, in_build_output = stack.pop()
         try:
             entries = sorted(os.scandir(cur_dir), key=lambda e: e.name)
         except OSError:
@@ -630,7 +675,11 @@ def _compute_repo_tree_fingerprint_and_mtime(repo_root: Path) -> tuple[str, bool
                         max_mtime_ns = max(max_mtime_ns, entry.stat(follow_symlinks=False).st_mtime_ns)
                     except OSError:
                         pass
-                    stack.append(Path(entry.path))
+                    stack.append(
+                        (Path(entry.path), in_build_output or entry.name in _BUILD_OUTPUT_DIRS)
+                    )
+                continue
+            if in_build_output and Path(entry.name).suffix.lower() not in _SCANNED_BUILD_SUFFIXES:
                 continue
             if entry.is_file(follow_symlinks=False):
                 try:
@@ -660,7 +709,7 @@ def _compute_repo_tree_fingerprint_and_mtime(repo_root: Path) -> tuple[str, bool
 
 
 def compute_repo_tree_fingerprint(repo_root: Path) -> tuple[str, bool]:
-    """Compute a fast, deterministic SHA-256 content/stat tree fingerprint without spawning git."""
+    """Compute a fast, deterministic SHA-256 content/stat tree fingerprint."""
     tree_sha, is_git, _ = _compute_repo_tree_fingerprint_and_mtime(repo_root)
     return tree_sha, is_git
 
@@ -1043,9 +1092,9 @@ def _rebind_persisted_gate_mode(
         evaluated_at=persisted.gate.evaluated_at,
     )
     updates: dict[str, Any] = {"gate": new_gate}
-    if new_gate.verdict != persisted.gate.verdict:
-        from app.services.scanner_service import _compute_zoom1_content_digest
-
+    if use_ratchet and persisted._relaxed_digest is not None:
+        updates["content_digest"] = persisted._relaxed_digest
+    elif new_gate.verdict != persisted.gate.verdict:
         updates["content_digest"] = _compute_zoom1_content_digest(
             persisted.source_commit,
             persisted.nodes,
@@ -1085,6 +1134,11 @@ def record_persisted_snapshot_stamp(
     """Record exact `(tree_sha, gov_sig, analyzer_sig, strict_gate)` stamp only when post-scan state matches `pre_scan_state`."""
     if not target.id or snapshot_id <= 0:
         return
+    scope = (target.slug, str(Path(target.repo_path).expanduser().resolve()))
+    with _INVESTIGATION_LOCK:
+        # The sealed scan is now the current one. No report cached before it may outrank it.
+        for key in [k for k in _SCAN_REUSE_CACHE if k[:2] == scope]:
+            del _SCAN_REUSE_CACHE[key]
     db_id = _session_db_identity(session)
     try:
         post_scan_state = capture_scan_input_state(session, target)
@@ -1221,9 +1275,164 @@ def _try_hydrate_persisted_snapshot(
     db_ratchets = {
         rb.rule_code: rb.max_allowed_count for rb in list_ratchet_baselines(session, target.id)
     }
-    return _rebind_persisted_gate_mode(
+    rebound = _rebind_persisted_gate_mode(
         persisted, strict_gate=strict_gate, baselines=db_ratchets
     )
+    if rebound is not persisted and persisted.content_digest != _compute_zoom1_content_digest(
+        persisted.source_commit,
+        persisted.nodes,
+        persisted.edges,
+        persisted.findings,
+        persisted.gate.verdict,
+    ):
+        # Findings added after the digest was taken (Z=2/Z=3 plugins) are in the snapshot but not
+        # marked, so the digest for the other gate mode cannot be worked out. Scan again.
+        return None
+    return rebound
+
+
+def _begin_scan(
+    target: TargetProject,
+    repo_root: Path,
+    strict_gate: bool,
+    joinable_key: tuple[object, ...] | None,
+) -> _RunningScan:
+    """Register a scan the calling thread is about to do; pair with `_end_scan`."""
+    scan = _RunningScan(
+        target_slug=target.slug,
+        repo_path=str(repo_root),
+        strict_gate=strict_gate,
+        owner=threading.current_thread(),
+        started_at=utc_now(),
+        started_monotonic=time.monotonic(),
+    )
+    with _INVESTIGATION_LOCK:
+        _RUNNING_SCANS.append(scan)
+        if joinable_key is not None:
+            _JOINABLE_SCANS.setdefault(joinable_key, scan)
+    return scan
+
+
+def _end_scan(scan: _RunningScan) -> None:
+    """Forget a scan however it ended, then wake everyone waiting on it. Safe to repeat."""
+    with _INVESTIGATION_LOCK:
+        if scan in _RUNNING_SCANS:
+            _RUNNING_SCANS.remove(scan)
+        for key in [k for k, running in _JOINABLE_SCANS.items() if running is scan]:
+            del _JOINABLE_SCANS[key]
+    scan.done.set()
+
+
+def _find_joinable_scan(keys: Sequence[tuple[object, ...]]) -> _RunningScan | None:
+    """Return a running scan the calling thread may wait on.
+
+    A thread that is itself scanning never waits. So a scan that calls back into Wythe cannot
+    wait on itself, and two scans cannot wait on each other. A plugin that asks from a second
+    thread and waits for it is not recognised; the plugin contract forbids that.
+    """
+    me = threading.current_thread()
+    with _INVESTIGATION_LOCK:
+        if any(scan.owner is me for scan in _RUNNING_SCANS):
+            return None
+        for key in keys:
+            scan = _JOINABLE_SCANS.get(key)
+            if scan is None:
+                continue
+            if scan.owner.is_alive():
+                return scan
+            _end_scan(scan)
+    return None
+
+
+def _await_scan(scan: _RunningScan) -> TruthAtlasReport | None:
+    """Wait for another thread's scan. Re-raises its error; None means it ended with neither."""
+    while not scan.done.wait(_JOIN_POLL_SECONDS):
+        if not scan.owner.is_alive():
+            _end_scan(scan)
+    if scan.error is not None:
+        raise scan.error
+    return scan.report
+
+
+@contextmanager
+def tracked_scan(target: TargetProject, *, strict_gate: bool) -> Iterator[None]:
+    """Show a scan that must run by itself (a sealed snapshot) in `get_scan_status`."""
+    repo_root = Path(target.repo_path).expanduser().resolve()
+    scan = _begin_scan(target, repo_root, strict_gate, None)
+    try:
+        yield
+    finally:
+        _end_scan(scan)
+
+
+def get_scan_status(
+    session: Session, target: TargetProject | TargetProjectRead
+) -> ScanStatusRead:
+    """Say whether `target` is being scanned, since when, and what its last completed scan was."""
+    scope = (target.slug, str(Path(target.repo_path).expanduser().resolve()))
+    with _INVESTIGATION_LOCK:
+        running = [
+            scan
+            for scan in _RUNNING_SCANS
+            if (scan.target_slug, scan.repo_path) == scope and scan.owner.is_alive()
+        ]
+        completed = _LAST_COMPLETED_SCANS.get(scope)
+    # Column select: the snapshot payload can be tens of megabytes and the viewer polls this.
+    sealed = (
+        session.execute(
+            select(ScanSnapshot.observed_at, ScanSnapshot.content_digest)
+            .where(ScanSnapshot.target_id == target.id)
+            .order_by(ScanSnapshot.id.desc())
+            .limit(1)
+        ).first()
+        if target.id
+        else None
+    )
+    if sealed is not None and (completed is None or _as_utc(sealed[0]) > completed[0]):
+        completed = (_as_utc(sealed[0]), str(sealed[1]))
+    oldest = min(running, key=lambda scan: scan.started_monotonic, default=None)
+    return ScanStatusRead(
+        target_slug=target.slug,
+        running=oldest is not None,
+        running_since=oldest.started_at if oldest else None,
+        running_seconds=(
+            round(time.monotonic() - oldest.started_monotonic, 1) if oldest else None
+        ),
+        last_completed_at=completed[0] if completed else None,
+        last_completed_digest=completed[1] if completed else None,
+    )
+
+
+def _remember_scan(cache_key: tuple[object, ...], report: TruthAtlasReport) -> None:
+    """Keep a finished report for reuse. The caller must never change `report` afterwards."""
+    with _INVESTIGATION_LOCK:
+        _SCAN_REUSE_CACHE[cache_key] = report
+        while len(_SCAN_REUSE_CACHE) > _SCAN_CACHE_MAX:
+            _SCAN_REUSE_CACHE.popitem(last=False)
+
+
+def _renewed(report: TruthAtlasReport) -> TruthAtlasReport:
+    """Extend an expired `valid_until` on a reused report. `observed_at` keeps the scan's own time.
+
+    Only for a report whose cache key the current request just recomputed and matched: every input
+    was checked again now, so the old observation still holds.
+    """
+    now = utc_now()
+    if _as_utc(report.valid_until) <= now:
+        report.valid_until = valid_until_from(now)
+    return report
+
+
+def _relax_strict_report(
+    session: Session, target: TargetProject, strict_report: TruthAtlasReport
+) -> TruthAtlasReport:
+    """Rebind a strict report to the ratchet baselines the caller's own session reads."""
+    db_ratchets = (
+        {rb.rule_code: rb.max_allowed_count for rb in list_ratchet_baselines(session, target.id)}
+        if target.id
+        else {}
+    )
+    return _rebind_persisted_gate_mode(strict_report, strict_gate=False, baselines=db_ratchets)
 
 
 def get_or_run_cached_scan(
@@ -1233,7 +1442,12 @@ def get_or_run_cached_scan(
     strict_gate: bool = True,
     force_rescan: bool = False,
 ) -> TruthAtlasReport:
-    """Return cached `TruthAtlasReport` when worktree, governance, & analyzer contract match (`< 5ms`)."""
+    """Return a private `TruthAtlasReport` copy for the current worktree, governance & analyzers.
+
+    Reuses a finished report when the cache key matches (`< 5ms`), else waits on a running scan
+    with that key, else scans. Only the thread that scans touches its Session. `force_rescan`
+    always scans: work that began before the request never answers it.
+    """
     pre_state = capture_scan_input_state(session, target)
     repo_root, tree_sha, gov_sig, active_artifacts = pre_state
     analyzer_sig = _compute_analyzer_contract_signature(repo_root=repo_root)
@@ -1259,68 +1473,88 @@ def get_or_run_cached_scan(
         if not strict_gate and not _has_strict_sensitive_governance(gov_sig)
         else None
     )
+    # Where a strict report may answer a non-strict request, scan strictly and rebind. The viewer
+    # asks for both at startup, and this lets them share one scan whichever arrives first.
+    scan_strict = strict_gate or strict_fallback_key is not None
+    scan_key = strict_fallback_key if strict_fallback_key is not None else cache_key
+    usable_keys = (cache_key,) if strict_fallback_key is None else (cache_key, strict_fallback_key)
     has_live_port_probe = any(k == "probe_local_ports" for k, _ in active_artifacts)
-    if not force_rescan and not has_live_port_probe:
+
+    scan: _RunningScan | None = None
+    checked_snapshot = False
+    while scan is None and not force_rescan and not has_live_port_probe:
         with _INVESTIGATION_LOCK:
-            hit = _SCAN_REUSE_CACHE.get(cache_key)
-            if hit is not None:
-                _SCAN_REUSE_CACHE.move_to_end(cache_key)
+            hit_key = next((k for k in usable_keys if k in _SCAN_REUSE_CACHE), None)
+            hit = _SCAN_REUSE_CACHE[hit_key] if hit_key is not None else None
+            if hit_key is not None:
+                _SCAN_REUSE_CACHE.move_to_end(hit_key)
                 _SCAN_CACHE_STATS["hits"] += 1
-                return hit.model_copy(deep=True)
-            strict_hit = (
-                _SCAN_REUSE_CACHE.get(strict_fallback_key)
-                if strict_fallback_key is not None
-                else None
-            )
-        if strict_hit is not None:
-            db_ratchets = (
-                {rb.rule_code: rb.max_allowed_count for rb in list_ratchet_baselines(session, target.id)}
-                if target.id
-                else {}
-            )
-            rebound = _rebind_persisted_gate_mode(
-                strict_hit.model_copy(deep=True),
-                strict_gate=False,
-                baselines=db_ratchets,
-            )
+            running = _find_joinable_scan(usable_keys) if hit is None else None
+            if hit is None and running is None and checked_snapshot:
+                scan = _begin_scan(target, repo_root, scan_strict, scan_key)
+        if hit is not None:
+            if hit_key == cache_key:
+                return _renewed(hit.model_copy(deep=True))
+            rebound = _relax_strict_report(session, target, hit.model_copy(deep=True))
+            _remember_scan(cache_key, rebound.model_copy(deep=True))
+            return _renewed(rebound)
+        if running is not None:
+            shared = _await_scan(running)
+            if shared is None:
+                continue  # Its thread died or was interrupted: look again, and scan if first.
             with _INVESTIGATION_LOCK:
-                _SCAN_REUSE_CACHE[cache_key] = rebound.model_copy(deep=True)
-                while len(_SCAN_REUSE_CACHE) > _SCAN_CACHE_MAX:
-                    _SCAN_REUSE_CACHE.popitem(last=False)
                 _SCAN_CACHE_STATS["hits"] += 1
-            return rebound
-        hydrated = _try_hydrate_persisted_snapshot(
+            own = shared.model_copy(deep=True)
+            if running.strict_gate == strict_gate:
+                return own
+            return _relax_strict_report(session, target, own)
+        if scan is None:
+            checked_snapshot = True
+            hydrated = _try_hydrate_persisted_snapshot(
+                session,
+                target,
+                repo_root=repo_root,
+                strict_gate=strict_gate,
+                active_artifacts=active_artifacts,
+                cache_key=cache_key,
+                fallback_cache_key=strict_fallback_key,
+            )
+            if hydrated is not None:
+                _remember_scan(cache_key, hydrated.model_copy(deep=True))
+                with _INVESTIGATION_LOCK:
+                    _SCAN_CACHE_STATS["hits"] += 1
+                return _renewed(hydrated)
+
+    if scan is None:
+        scan = _begin_scan(
+            target, repo_root, scan_strict, None if has_live_port_probe else scan_key
+        )
+    try:
+        report = run_target_scan(
             session,
             target,
-            repo_root=repo_root,
-            strict_gate=strict_gate,
-            active_artifacts=active_artifacts,
-            cache_key=cache_key,
-            fallback_cache_key=strict_fallback_key,
+            strict_gate=scan_strict,
+            persist_snapshot=False,
         )
-        if hydrated is not None:
-            with _INVESTIGATION_LOCK:
-                _SCAN_REUSE_CACHE[cache_key] = hydrated.model_copy(deep=True)
-                while len(_SCAN_REUSE_CACHE) > _SCAN_CACHE_MAX:
-                    _SCAN_REUSE_CACHE.popitem(last=False)
-                _SCAN_CACHE_STATS["hits"] += 1
-            return hydrated.model_copy(deep=True)
-
-    report = run_target_scan(
-        session,
-        target,
-        strict_gate=strict_gate,
-        persist_snapshot=False,
-    )
-    post_state = capture_scan_input_state(session, target)
-    with _INVESTIGATION_LOCK:
-        _SCAN_CACHE_STATS["misses"] += 1
-        if post_state == pre_state and not has_live_port_probe:
-            _record_report_tree_sha(repo_root, report.content_digest, tree_sha)
-            _SCAN_REUSE_CACHE[cache_key] = report.model_copy(deep=True)
-            while len(_SCAN_REUSE_CACHE) > _SCAN_CACHE_MAX:
-                _SCAN_REUSE_CACHE.popitem(last=False)
-    return report
+        post_state = capture_scan_input_state(session, target)
+        shared = report.model_copy(deep=True)
+        with _INVESTIGATION_LOCK:
+            _SCAN_CACHE_STATS["misses"] += 1
+            if post_state == pre_state and not has_live_port_probe:
+                _record_report_tree_sha(repo_root, report.content_digest, tree_sha)
+                _remember_scan(scan_key, shared)
+            scope = (scan.target_slug, scan.repo_path)
+            _LAST_COMPLETED_SCANS[scope] = (_as_utc(report.observed_at), report.content_digest)
+            _LAST_COMPLETED_SCANS.move_to_end(scope)
+            while len(_LAST_COMPLETED_SCANS) > _LAST_COMPLETED_MAX:
+                _LAST_COMPLETED_SCANS.popitem(last=False)
+        scan.report = shared
+    except Exception as exc:
+        scan.error = exc
+        raise
+    finally:
+        _end_scan(scan)
+    return report if scan_strict == strict_gate else _relax_strict_report(session, target, report)
 
 
 def build_evidence_identity(report: TruthAtlasReport) -> EvidenceIdentityRead:

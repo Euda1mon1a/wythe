@@ -169,6 +169,26 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/scans/{target_slug}/status": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Read Scan Status
+         * @description Say whether this target is being scanned, since when, and its last completed scan.
+         */
+        get: operations["read_scan_status_api_v1_scans__target_slug__status_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/scans/{target_slug}/history": {
         parameters: {
             query?: never;
@@ -403,7 +423,10 @@ export interface paths {
         };
         /**
          * Read Target Plugin View
-         * @description Compute one plugin view over the cached strict scan of this target (read-only).
+         * @description Compute one plugin view over the shared scan of this target (read-only).
+         *
+         *     `expected_digest` is the `content_digest` of the scan the caller is showing. Pass the same
+         *     `strict` as that scan: ratchets and rulings can give the two modes different digests.
          */
         get: operations["read_target_plugin_view_api_v1_scans__target_slug__views__view_key__get"];
         put?: never;
@@ -3893,6 +3916,22 @@ export interface components {
             summary: string;
             reference: components["schemas"]["UnderstandingReference"];
         };
+        /**
+         * ScanDigestConflictRead
+         * @description HTTP 409 body: the caller asked for one scan and the server now holds another (#156).
+         */
+        ScanDigestConflictRead: {
+            /** Detail */
+            detail: string;
+            /** Target Slug */
+            target_slug: string;
+            /** Expected Digest */
+            expected_digest: string;
+            /** Current Digest */
+            current_digest: string;
+            /** Source Commit */
+            source_commit: string;
+        };
         /** ScanSnapshotSummary */
         ScanSnapshotSummary: {
             /** Id */
@@ -3925,6 +3964,27 @@ export interface components {
             blocking_finding_count: number;
             /** Warning Finding Count */
             warning_finding_count: number;
+        };
+        /**
+         * ScanStatusRead
+         * @description Whether this Wythe process is scanning a target now, and its last completed scan (#159).
+         *
+         *     `running` covers scans in the answering process only: a CLI scan in another terminal is
+         *     not visible here. The last completed scan also counts sealed snapshots in the database.
+         */
+        ScanStatusRead: {
+            /** Target Slug */
+            target_slug: string;
+            /** Running */
+            running: boolean;
+            /** Running Since */
+            running_since?: string | null;
+            /** Running Seconds */
+            running_seconds?: number | null;
+            /** Last Completed At */
+            last_completed_at?: string | null;
+            /** Last Completed Digest */
+            last_completed_digest?: string | null;
         };
         /** SnapshotComparisonReport */
         SnapshotComparisonReport: {
@@ -5952,6 +6012,37 @@ export interface operations {
             };
         };
     };
+    read_scan_status_api_v1_scans__target_slug__status_get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                target_slug: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ScanStatusRead"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
     get_scan_history_api_v1_scans__target_slug__history_get: {
         parameters: {
             query?: never;
@@ -6425,7 +6516,10 @@ export interface operations {
     };
     read_target_plugin_view_api_v1_scans__target_slug__views__view_key__get: {
         parameters: {
-            query?: never;
+            query?: {
+                strict?: boolean;
+                expected_digest?: string | null;
+            };
             header?: never;
             path: {
                 target_slug: string;
@@ -6442,6 +6536,15 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["PluginViewRead"];
+                };
+            };
+            /** @description The current scan does not have the `expected_digest`. */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ScanDigestConflictRead"];
                 };
             };
             /** @description Validation Error */

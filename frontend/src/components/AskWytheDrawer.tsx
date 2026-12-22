@@ -23,10 +23,11 @@ import {
   ValidatedReferencesList,
 } from '@/components/InvestigationCollabControls';
 import { UnderstandingChainPanel } from '@/components/UnderstandingChainPanel';
-import { useAskEngines, useAskWythe } from '@/hooks/useAtlas';
+import { useAskEngines, useAskWythe, useScanStatus } from '@/hooks/useAtlas';
 import { copyTextToClipboard } from '@/lib/clipboard';
 import { useDialogFocusTrap } from '@/lib/wytheDialogFocus';
 import { resolveTabInvestigationIdentity } from '@/lib/wytheInvestigationSession';
+import { describeRunningScan } from '@/lib/wytheScanStatus';
 import type { LiveViewportDigest } from '@/lib/wytheVisionBridge';
 import {
   bumpViewportCameraRevision,
@@ -310,6 +311,8 @@ export function AskWytheDrawer({
     open,
   );
   const askBackend = useAskWythe();
+  const { data: scanStatus } = useScanStatus(activeSlug, open && askBackend.isPending);
+  const runningScan = askBackend.isPending ? describeRunningScan(scanStatus) : null;
 
   useEffect(() => {
     if (initialQuestion) setQuestion(initialQuestion);
@@ -531,6 +534,8 @@ export function AskWytheDrawer({
     const trimmed = rawQ.trim();
     if (!trimmed || isBusy) return;
     setActiveError(null);
+    // Preset questions are not typed: put them in the input too, so any failure can be retried.
+    setQuestion(trimmed);
 
     const capturedWebp = captureLiveWebp?.() ?? null;
     if (capturedWebp) {
@@ -1038,7 +1043,7 @@ export function AskWytheDrawer({
           <div className="space-y-2 border border-rose-500/40 bg-rose-950/30 p-2.5 font-mono text-[11px] text-rose-200">
             <div>{activeError}</div>
             <div className="flex flex-wrap items-center justify-between gap-2 text-[10px] text-amber-200">
-              <span>Your question is preserved in this session and input box.</span>
+              <span>Your question is still in the input box. Ask again to retry.</span>
               <button
                 type="button"
                 onClick={() => void insertScannerBriefNow()}
@@ -1226,6 +1231,11 @@ export function AskWytheDrawer({
       </div>
 
       <form onSubmit={handleSubmit} className="border-t border-slate-800 bg-slate-950 p-3">
+        {runningScan && (
+          <p className="mb-2 font-mono text-[11px] text-slate-300">
+            {runningScan}. Your question is answered when it finishes.
+          </p>
+        )}
         <div className="flex items-center gap-2">
           <input
             type="text"

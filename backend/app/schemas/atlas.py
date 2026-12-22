@@ -9,7 +9,7 @@ import uuid
 from datetime import date, datetime
 from typing import Any, Literal
 
-from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
+from pydantic import BaseModel, ConfigDict, Field, PrivateAttr, field_validator, model_validator
 
 TierKind = Literal["truth", "manipulate", "display"]
 NodeSubkind = Literal[
@@ -319,6 +319,9 @@ class TruthAtlasReport(StrictSchema):
     legacy_bridge: LegacyBridgeSummary
     rulings: list[AuditRulingRead] = Field(default_factory=list)
     plugin_runs: list[PluginRunSummary] = Field(default_factory=list)
+    # Set on strict scans: the `content_digest` a non-strict scan of the same input has. In memory
+    # only, so a report read back from a snapshot does not know it.
+    _relaxed_digest: str | None = PrivateAttr(default=None)
 
 
 class StackProfileRead(StrictSchema):
@@ -428,6 +431,21 @@ class ScanSnapshotSummary(StrictSchema):
     verified_edge_count: int
     blocking_finding_count: int
     warning_finding_count: int
+
+
+class ScanStatusRead(StrictSchema):
+    """Whether this Wythe process is scanning a target now, and its last completed scan (#159).
+
+    `running` covers scans in the answering process only: a CLI scan in another terminal is
+    not visible here. The last completed scan also counts sealed snapshots in the database.
+    """
+
+    target_slug: str
+    running: bool
+    running_since: datetime | None = None
+    running_seconds: float | None = None
+    last_completed_at: datetime | None = None
+    last_completed_digest: str | None = None
 
 
 class PolicyVocabularyRead(StrictSchema):
@@ -1181,6 +1199,16 @@ class PluginViewRead(StrictSchema):
     observed_at: datetime
     worktree_dirty: bool | None = None
     payload: dict[str, Any] = Field(default_factory=dict)
+
+
+class ScanDigestConflictRead(StrictSchema):
+    """HTTP 409 body: the caller asked for one scan and the server now holds another (#156)."""
+
+    detail: str
+    target_slug: str
+    expected_digest: str
+    current_digest: str
+    source_commit: str
 
 
 class OpenLineageTargetInfo(StrictSchema):

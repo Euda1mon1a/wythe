@@ -12,12 +12,16 @@ import {
   type RatchetCaptureRequest,
   type RulePolicyUpdate,
   type TargetProjectCreate,
+  type TruthAtlasReport,
   type UiFocusStatePayload,
 } from '@/api/atlas';
+import { ApiRequestError } from '@/lib/api';
+import { scanViewQuery } from '@/lib/wytheScanView';
 
 export const atlasKeys = {
   targets: ['targets'] as const,
   scan: (slug: string) => ['scan', slug] as const,
+  scanStatus: (slug: string) => ['scan-status', slug] as const,
   history: (slug: string) => ['history', slug] as const,
   compare: (slug: string, baseId: number, headId: number) =>
     ['compare', slug, baseId, headId] as const,
@@ -82,6 +86,20 @@ export function useTargetScan(slug: string) {
     queryKey: atlasKeys.scan(slug),
     queryFn: () => atlasApi.getScan(slug),
     enabled: Boolean(slug),
+    // A scan that failed is reported at once: each automatic retry would repeat the whole scan.
+    retry: (failures, err) => !(err instanceof ApiRequestError) && failures < 3,
+  });
+}
+
+/** Whether the server is scanning this target now, and its last completed scan (#159). */
+export function useScanStatus(slug: string, enabled: boolean) {
+  return useQuery({
+    queryKey: atlasKeys.scanStatus(slug),
+    queryFn: () => atlasApi.getScanStatus(slug),
+    enabled: Boolean(slug) && enabled,
+    staleTime: 0,
+    refetchInterval: 2_000,
+    retry: false,
   });
 }
 
@@ -95,14 +113,27 @@ export function useScanViews(slug: string) {
   });
 }
 
-/** One plugin view, keyed by the scan digest so a rescan refetches it. */
+/** One plugin view of exactly the scan `scanDigest` names; any other scan is an error (#156). */
 export function useScanView(slug: string, viewKey: string, scanDigest: string, enabled: boolean) {
   return useQuery({
-    queryKey: atlasKeys.scanView(slug, viewKey, scanDigest),
-    queryFn: () => atlasApi.getScanView(slug, viewKey),
+    ...scanViewQuery(atlasKeys.scanView(slug, viewKey, scanDigest), scanDigest, () =>
+      atlasApi.getScanView(slug, viewKey, scanDigest),
+    ),
     enabled: Boolean(slug && viewKey && scanDigest) && enabled,
-    staleTime: Infinity,
-    retry: false,
+  });
+}
+
+/** Load the current scan after a digest mismatch, then its views. */
+export function useReloadScan(slug: string) {
+  const qc = useQueryClient();
+  return useMutation({
+    mutationFn: async () => {
+      const shown = () => qc.getQueryData<TruthAtlasReport>(atlasKeys.scan(slug))?.content_digest;
+      const before = shown();
+      await qc.refetchQueries({ queryKey: atlasKeys.scan(slug), exact: true });
+      // A new digest gives each view a new key, which fetches by itself.
+      if (shown() === before) await qc.refetchQueries({ queryKey: ['scan-view', slug] });
+    },
   });
 }
 

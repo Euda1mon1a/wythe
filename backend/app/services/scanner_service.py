@@ -1252,6 +1252,20 @@ def run_target_scan(
         report.gate = gate
         report.content_digest = digest
 
+    if strict_gate:
+        # What a non-strict scan of this input would hash, taken before Z=2/Z=3 findings join.
+        relaxed_findings, relaxed_gate = evaluate_findings_and_gate(
+            session,
+            raw_findings,
+            target_id=target.id or None,
+            strict=False,
+            coverage_complete=coverage_complete,
+            extra_plugin_rules=plugin_rules,
+        )
+        report._relaxed_digest = _compute_zoom1_content_digest(
+            commit_sha, all_nodes, all_edges, relaxed_findings, relaxed_gate.verdict
+        )
+
     stratum_post_exec = run_post_scan_plugins(
         repo_root,
         report,
