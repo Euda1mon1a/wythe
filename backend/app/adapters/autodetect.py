@@ -12,6 +12,7 @@ from sqlalchemy.orm import Session
 
 from app.adapters.plugin_registry import collect_enabled_plugin_stack_profiles
 from app.adapters.python_layout import discover_python_app
+from app.adapters.repo_walk import walk_pruned
 from app.models import StackProfile
 from app.schemas.atlas import StackDetectionResult
 
@@ -96,7 +97,7 @@ def _has_next_api_handlers(base_dir: Path) -> bool:
     for sub in ("pages/api", "src/pages/api", "app/api", "src/app/api"):
         cand = base_dir / sub
         if cand.is_dir() and any(
-            p.suffix in (".ts", ".tsx", ".js", ".mjs") for p in cand.rglob("*") if p.is_file()
+            p.suffix in (".ts", ".tsx", ".js", ".mjs") and p.is_file() for p in cand.rglob("*")
         ):
             return True
     return False
@@ -154,12 +155,7 @@ def _has_dir_sources(
     if not base_dir.is_dir():
         return False
     skip = {"node_modules", ".git", ".venv", "venv", *exclude_dirs}
-    for p in base_dir.rglob("*"):
-        if any(part in skip for part in p.relative_to(base_dir).parts):
-            continue
-        if p.is_file() and p.suffix in exts:
-            return True
-    return False
+    return any(p.suffix in exts and p.is_file() for p in walk_pruned(base_dir, skip))
 
 
 _MODULE_SCRIPT_RE = re.compile(r"<script\b[^>]*\btype\s*=\s*(?:\"module\"|'module'|module\b)", re.IGNORECASE)
@@ -397,15 +393,9 @@ def _has_python_backend_source_evidence(repo_root: Path, py_deps: str) -> bool:
     for scan_dir in [*priority_dirs, repo_root]:
         if not scan_dir.is_dir() or scan_dir.is_symlink():
             continue
-        it = scan_dir.rglob("*.py")
+        it = (p for p in walk_pruned(scan_dir, skip_parts, skip_hidden=True) if p.name.endswith(".py"))
         for py_file in sorted(it):
             if py_file in seen_files:
-                continue
-            rel_parts = py_file.relative_to(repo_root).parts if py_file.is_relative_to(repo_root) else py_file.parts
-            if any(
-                p in skip_parts or (p.startswith(".") and p != ".docker")
-                for p in rel_parts[:-1]
-            ):
                 continue
             if not py_file.is_file() or py_file.is_symlink():
                 continue
@@ -424,15 +414,17 @@ def _count_python_service_sources(repo_root: Path) -> tuple[int, bool]:
     skip = {".git", ".venv", "venv", "env", "node_modules", "dist", "build", "tests", "test", "examples", "example", "docs"}
     py_count = 0
     has_units = False
-    for p in repo_root.rglob("*"):
+    for p in walk_pruned(repo_root, skip, skip_hidden=True):
+        is_py = p.suffix == ".py"
+        if not is_py and (
+            p.suffix not in (".service", ".plist") or p.name.lower() == "info.plist"
+        ):
+            continue
         if not p.is_file() or p.is_symlink():
             continue
-        rel_parts = p.relative_to(repo_root).parts if p.is_relative_to(repo_root) else p.parts
-        if any(part in skip or (part.startswith(".") and part != ".docker") for part in rel_parts[:-1]):
-            continue
-        if p.suffix == ".py":
+        if is_py:
             py_count += 1
-        elif p.suffix == ".service" or (p.suffix == ".plist" and p.name.lower() != "info.plist"):
+        else:
             has_units = True
         if py_count >= 12 and has_units:
             break

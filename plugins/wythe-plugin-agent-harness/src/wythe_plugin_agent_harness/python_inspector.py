@@ -17,6 +17,8 @@ import tomllib
 from dataclasses import dataclass, field
 from pathlib import Path, PurePosixPath
 
+from app.core.ast_walk import child_nodes, walk_nodes
+
 MAX_FILE_BYTES = 524_288  # 512 KiB strict static scan cap
 
 EXCLUDED_DIR_NAMES = frozenset(
@@ -1137,10 +1139,10 @@ def _inspect_py_loop(
     )
 
 
-def _extract_py_decorator_tools(tree: ast.Module) -> tuple[list[dict[str, object]], int]:
+def _extract_py_decorator_tools(nodes: list[ast.AST]) -> tuple[list[dict[str, object]], int]:
     tools: list[dict[str, object]] = []
     first_line = 0
-    for stmt in ast.walk(tree):
+    for stmt in nodes:
         if not isinstance(stmt, (ast.FunctionDef, ast.AsyncFunctionDef)):
             continue
         is_mcp_tool = False
@@ -1190,7 +1192,8 @@ def inspect_python_module_ast(rel_path: str, source_text: str) -> HarnessInspect
     has_mod_discovery = False
     has_mod_slice = "--slice" in source_text
 
-    for tok in ast.walk(tree):
+    nodes = walk_nodes(tree)
+    for tok in nodes:
         if isinstance(tok, ast.Name):
             if tok.id in DISCOVERY_IDENTIFIERS:
                 has_mod_discovery = True
@@ -1268,7 +1271,7 @@ def inspect_python_module_ast(rel_path: str, source_text: str) -> HarnessInspect
             if len(ret_exprs) == 1:
                 mod_sym_exprs[stmt.name] = ret_exprs[0]
 
-    dec_tools, dec_line = _extract_py_decorator_tools(tree)
+    dec_tools, dec_line = _extract_py_decorator_tools(nodes)
     if dec_tools:
         tnames = tuple(str(t["name"]) for t in dec_tools)
         blen, atoks = estimate_schema_budget(dec_tools)
@@ -1306,7 +1309,7 @@ def inspect_python_module_ast(rel_path: str, source_text: str) -> HarnessInspect
     }
     mod_has_llm_ctx = bool(bundle.manifests)
     if not mod_has_llm_ctx:
-        for tnode in ast.walk(tree):
+        for tnode in nodes:
             if isinstance(tnode, ast.Import):
                 if any(a.name.split(".", 1)[0] in llm_import_roots for a in tnode.names):
                     mod_has_llm_ctx = True
@@ -1371,7 +1374,7 @@ def inspect_python_module_ast(rel_path: str, source_text: str) -> HarnessInspect
             if isinstance(cur, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
                 continue
             scope_nodes.append(cur)
-            stack.extend(reversed(list(ast.iter_child_nodes(cur))))
+            stack.extend(reversed(child_nodes(cur)))
 
         prompt_ctx_names = {"messages", "chat_messages", "prompt_messages", "system_prompt", "systemPrompt"}
         scope_has_llm_ctx = mod_has_llm_ctx or any(

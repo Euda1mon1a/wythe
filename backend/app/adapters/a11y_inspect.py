@@ -512,6 +512,11 @@ def _find_matching_close_tag(
     return None
 
 
+# The only characters that change state in `js_code_mask`: in code, and inside a template.
+_JS_CODE_STOP_RE = re.compile(r"[`'\"/{}]")
+_JS_TEMPLATE_STOP_RE = re.compile(r"[`\\$]")
+
+
 def js_code_mask(src: str) -> list[bool]:
     """Return per-char mask (`True` outside JS/TS comments, strings, templates, and regexes)."""
     n = len(src)
@@ -521,9 +526,19 @@ def js_code_mask(src: str) -> list[bool]:
     prev_sig_pos = -1
     i = 0
     while i < n:
+        in_template = bool(stack) and stack[-1] == "`"
+        stop = (_JS_TEMPLATE_STOP_RE if in_template else _JS_CODE_STOP_RE).search(src, i)
+        run_end = stop.start() if stop is not None else n
+        if run_end > i:
+            if not in_template:
+                mask[i:run_end] = [True] * (run_end - i)
+                code_len = len(src[i:run_end].rstrip())
+                if code_len:
+                    prev_sig_pos = i + code_len - 1
+            i = run_end
+            continue
         ch = src[i]
-        top = stack[-1] if stack else ""
-        if top == "`":
+        if in_template:
             if ch == "\\":
                 i += 2
                 continue
@@ -571,8 +586,7 @@ def js_code_mask(src: str) -> list[bool]:
             stack.pop()
             if len(expr_floors) > 1:
                 expr_floors.pop()
-        if not ch.isspace():
-            prev_sig_pos = i
+        prev_sig_pos = i
         i += 1
     return mask
 

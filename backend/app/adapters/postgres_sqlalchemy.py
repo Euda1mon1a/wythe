@@ -9,6 +9,7 @@ import os
 import re
 import stat
 import subprocess
+from collections.abc import Sequence
 from dataclasses import dataclass, field, replace
 from pathlib import Path
 
@@ -4210,6 +4211,107 @@ def _git_last_commit_epoch(repo_root: Path, rel_path: str) -> int | None:
     return int(out) if out.isdigit() else None
 
 
+# Git reads these as pathspec syntax, and may normalize non-ASCII names; such paths are looked up
+# one at a time so that Git keeps interpreting them itself.
+_NON_LITERAL_PATHSPEC_RE = re.compile(r"[^\x20-\x7e]|[*?\[\\]|^:")
+_DIR_PATHSPEC_MIN_FILES = 8
+
+
+def _git_last_commit_epochs(repo_root: Path, rel_paths: Sequence[str]) -> dict[str, int]:
+    """`{path: epoch}`, the answer of `_git_last_commit_epoch` for every path that has one.
+
+    Takes two Git processes however many paths there are; only a failed listing, or a path that
+    is not a plain literal pathspec, falls back to one process per path.
+    """
+    from app.core.safe_git import SafeGitError, run_safe_git
+
+    batch = {p for p in rel_paths if not _NON_LITERAL_PATHSPEC_RE.search(p)}
+    epochs: dict[str, int] = {}
+    if len(batch) > 1:
+        try:
+            epochs = _walk_last_commit_epochs(repo_root, batch)
+        except SafeGitError:
+            return {}  # not a repository, or one Wythe refuses to run Git in
+        except (OSError, ValueError, subprocess.SubprocessError):
+            try:
+                run_safe_git(repo_root, "rev-parse", "--verify", "--quiet", "HEAD", timeout=10.0)
+            except (OSError, subprocess.SubprocessError, SafeGitError):
+                return {}  # no commits yet
+            batch = set()
+    else:
+        batch = set()
+    for path in rel_paths:
+        if path not in batch and (epoch := _git_last_commit_epoch(repo_root, path)) is not None:
+            epochs[path] = epoch
+    return epochs
+
+
+def _walk_last_commit_epochs(repo_root: Path, paths: set[str]) -> dict[str, int]:
+    """Follow every path of `paths` from HEAD to its last commit over one listing of the history.
+
+    `git log -1 -- <path>` starts at HEAD. While some parent has the same version of the path it
+    steps to the first such parent, and it answers with the commit where no parent does (a root
+    commit is compared with the empty tree). The steps are per path, so asking `git log` about
+    all paths at once can differ after a merge; walking them side by side here does not.
+    """
+    from app.core.safe_git import run_safe_git
+
+    log_res = run_safe_git(
+        repo_root, "log", "--topo-order", "--format=%H %ct %P", text=True, timeout=15.0
+    )
+    commits = [line.split(" ") for line in str(log_res.stdout).splitlines()]
+    comparisons = [
+        (sha, parent)
+        for sha, _epoch, *parents in commits
+        for parent in ([p for p in parents if p] or [""])
+    ]
+    by_dir: dict[str, list[str]] = {}
+    for path in sorted(paths):
+        by_dir.setdefault(path.rpartition("/")[0], []).append(path)
+    pathspecs: list[str] = []
+    for parent_dir, files in by_dir.items():
+        use_dir = bool(parent_dir) and len(files) >= _DIR_PATHSPEC_MIN_FILES
+        pathspecs.extend([parent_dir] if use_dir else files)
+    diff_res = run_safe_git(
+        repo_root,
+        "diff-tree",
+        "--stdin",
+        "--root",
+        "--always",
+        "--relative",
+        "--name-only",
+        "-r",
+        "-z",
+        "--",
+        *pathspecs,
+        input_bytes="".join(f"{sha} {parent}\n" for sha, parent in comparisons).encode("ascii"),
+        timeout=15.0,
+    )
+    # `--always` prints the commit id ahead of each comparison, even one without changes.
+    changed: list[set[str]] = []
+    for token in os.fsdecode(bytes(diff_res.stdout)).split("\0"):
+        if token in paths and changed:
+            changed[-1].add(token)
+        elif len(changed) < len(comparisons) and token == comparisons[len(changed)][0]:
+            changed.append(set())
+    if len(changed) != len(comparisons):
+        raise ValueError("Incomplete `git diff-tree` output")
+
+    epochs: dict[str, int] = {}
+    pending: dict[str, set[str]] = {commits[0][0]: set(paths)} if commits else {}
+    diffs = iter(changed)
+    for sha, epoch, *parents in commits:
+        waiting = pending.pop(sha, set())
+        for parent in [p for p in parents if p] or [""]:
+            differs = next(diffs)
+            if same := waiting - differs:
+                pending.setdefault(parent, set()).update(same)
+                waiting = waiting & differs
+        if waiting and epoch.isdigit():
+            epochs.update(dict.fromkeys(waiting, int(epoch)))
+    return epochs
+
+
 class PostgresSqlAlchemyAdapter:
     """Inspects SQLAlchemy 2.0 models, schema.sql, Alembic migrations, and optional pg_catalog."""
 
@@ -4570,12 +4672,11 @@ class PostgresSqlAlchemyAdapter:
         ddl_mig_files = [mf for mf, eff in migration_entries if eff.touches_ddl]
         stale_note = ""
         if has_schema_sql and ddl_mig_files:
-            sql_epoch = _git_last_commit_epoch(repo_res, schema_sql_path.relative_to(repo_res).as_posix())
-            ddl_epochs = [
-                ep
-                for mf in ddl_mig_files
-                if (ep := _git_last_commit_epoch(repo_res, mf.relative_to(repo_res).as_posix())) is not None
-            ]
+            sql_rel = schema_sql_path.relative_to(repo_res).as_posix()
+            ddl_rels = [mf.relative_to(repo_res).as_posix() for mf in ddl_mig_files]
+            epochs = _git_last_commit_epochs(repo_res, [sql_rel, *ddl_rels])
+            sql_epoch = epochs.get(sql_rel)
+            ddl_epochs = [epochs[rel] for rel in ddl_rels if rel in epochs]
             mig_epoch = max(ddl_epochs) if ddl_epochs else None
             if sql_epoch is not None and mig_epoch is not None and mig_epoch > sql_epoch:
                 days = max(1, (mig_epoch - sql_epoch) // 86400)

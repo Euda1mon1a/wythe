@@ -12,9 +12,15 @@ from app.adapters.base import (
     RouteDescriptor,
     TruthExtractionResult,
 )
-from app.adapters.python_ast_inspect import ParsedPythonModule, _excluded_ids, parse_python_module
+from app.adapters.python_ast_inspect import (
+    ParsedPythonModule,
+    PythonSyntax,
+    parse_python_module,
+    read_python_syntax,
+)
 from app.adapters.python_layout import discover_python_app
 from app.adapters.python_policy_consumption import (
+    ModuleFlowMemo,
     analyze_module_policy_table_read,
     classify_table_policy_columns,
     merge_policy_consumptions,
@@ -462,17 +468,13 @@ def _verified_lazy_getattr_dicts(
 
 
 def _collect_runtime_import_sites(
-    source: str,
+    syntax: PythonSyntax,
     module_name: str,
     rel_repo: str,
     package_name: str,
 ) -> list[tuple[str, str, int, str]]:
     """Return `(target_module, importer_rel_path, lineno, import_kind)` (`'eager'` | `'lazy_getattr'`)."""
-    try:
-        tree = ast.parse(source)
-    except (SyntaxError, ValueError):
-        return []
-    skip = _excluded_ids(tree)
+    tree, skip = syntax.tree, syntax.excluded
     own_pkg = module_name if rel_repo.endswith("__init__.py") else module_name.rpartition(".")[0]
     out: list[tuple[str, str, int, str]] = []
 
@@ -588,7 +590,8 @@ class PythonFastApiAdapter:
         parsed_modules: dict[str, ParsedPythonModule] = {}
         source_by_rel: dict[str, str] = {}
         all_parsed: list[tuple[str, ParsedPythonModule]] = []
-        scanned_sources: list[tuple[str, str, str]] = []
+        # (module name, its import sites), gathered while each tree is alive.
+        import_sites: list[tuple[str, list[tuple[str, str, int, str]]]] = []
 
         for py_file in sorted(app_dir.rglob("*.py")):
             rel_app = py_file.relative_to(app_dir).as_posix()
@@ -610,12 +613,15 @@ class PythonFastApiAdapter:
                 coverage_complete = False
                 notes.append(f"Unreadable Python module `{rel_repo}`: {exc}")
                 continue
-            parsed = parse_python_module(text, rel_repo, mod_name)
-            if parsed is None:
+            syntax = read_python_syntax(text)
+            parsed = parse_python_module(text, rel_repo, mod_name, syntax=syntax) if syntax is not None else None
+            if syntax is None or parsed is None:
                 coverage_complete = False
                 notes.append(f"Failed to parse Python module `{rel_repo}` (SyntaxError/ValueError).")
                 continue
-            scanned_sources.append((rel_repo, mod_name, text))
+            import_sites.append(
+                (mod_name, _collect_runtime_import_sites(syntax, mod_name, rel_repo, package_name))
+            )
             all_parsed.append((Path(rel_app).stem, parsed))
             if any(p in _CALLER_ONLY_PARTS for p in Path(rel_app).parts) and not (
                 parsed.has_session_reads or parsed.has_session_writes or parsed.sql_reads or parsed.sql_writes
@@ -937,6 +943,7 @@ class PythonFastApiAdapter:
             edge_consumptions_for_node: list[PolicyFieldConsumption] = []
             subst_consts_in_mod: dict[str, list[str]] = {}
             fb_consts_in_mod: dict[str, list[str]] = {}
+            flow_memo: ModuleFlowMemo = {}
 
             for tid in sorted(matched_reads):
                 table_readers.setdefault(tid, set()).add(nid)
@@ -961,6 +968,7 @@ class PythonFastApiAdapter:
                         model_symbols=ast_syms | (model_syms_by_tid.get(tid, set()) & set(pm.reads)),
                         sql_table_names=sql_syms,
                         declared_policy_consts=[c for c, _, _ in pm.policy_literals],
+                        memo=flow_memo,
                     )
                     summarized = summarize_edge_policy_consumption(
                         tnode_ref.label, tnode_ref.policy_columns, scope_analyses
@@ -1086,17 +1094,23 @@ class PythonFastApiAdapter:
                         symbol_links=slinks,
                     )
 
+            pm_call_syms = frozenset().union(*pm.func_calls.values())
+
             def _helper_links(
                 target_cand: str,
                 explicit_sym: str | None = None,
                 _pm: ParsedPythonModule = pm,
                 _expand: object = _expand_scopes,
+                _call_syms: frozenset[str] = pm_call_syms,
             ) -> list[str]:
                 t_pm = parsed_by_nid.get(target_cand)
                 if t_pm is None:
                     return []
-                t_defs = (t_pm.defined | set(t_pm.class_attrs)) - {
-                    s for s in t_pm.defined if _is_passive_imported_symbol(s, _pm, t_pm)
+                # Only a name this module calls can match below, so only those need the passive check.
+                t_defs = {
+                    s
+                    for s in _call_syms & (t_pm.defined | set(t_pm.class_attrs))
+                    if s not in t_pm.defined or not _is_passive_imported_symbol(s, _pm, t_pm)
                 }
                 pairs: list[str] = []
                 for sc, c_syms in sorted(_pm.func_calls.items()):
@@ -1295,10 +1309,8 @@ class PythonFastApiAdapter:
 
         passive_importers_by_mod: dict[str, list[tuple[str, int, str, str]]] = {}
         if unwired_rels:
-            for s_rel_repo, s_mod_name, s_text in scanned_sources:
-                for tgt_mod, imp_rel, imp_line, imp_kind in _collect_runtime_import_sites(
-                    s_text, s_mod_name, s_rel_repo, package_name
-                ):
+            for s_mod_name, sites in import_sites:
+                for tgt_mod, imp_rel, imp_line, imp_kind in sites:
                     passive_importers_by_mod.setdefault(tgt_mod, []).append(
                         (imp_rel, imp_line, imp_kind, s_mod_name)
                     )

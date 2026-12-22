@@ -15,8 +15,9 @@ carrying domain policy columns:
 from __future__ import annotations
 
 import ast
+import functools
 import re
-from collections.abc import Sequence
+from collections.abc import Callable, Sequence
 from dataclasses import dataclass, field
 
 from app.core.policy_context import get_active_policy_tokens, name_has_policy_token
@@ -268,6 +269,7 @@ def _singular_stem(part: str) -> str:
     return part
 
 
+@functools.lru_cache(maxsize=8192)
 def _meaningful_domain_stems(raw_name: str) -> frozenset[str]:
     norm = _normalize_ident_upper(raw_name)
     if not norm:
@@ -279,6 +281,7 @@ def _meaningful_domain_stems(raw_name: str) -> frozenset[str]:
     )
 
 
+@functools.lru_cache(maxsize=8192)
 def _normalize_ident_upper(raw: str) -> str:
     spaced = _CAMEL_BOUNDARY_RE.sub(r"\1_\2", raw.strip().strip('"').strip("`"))
     return re.sub(r"[^A-Za-z0-9]+", "_", spaced).strip("_").upper()
@@ -454,7 +457,63 @@ class _Val:
     pol_key_tags: frozenset[str] = frozenset()
     dynamic: bool = False
 
+    def _covers(self, other: _Val) -> bool:
+        """True when `merge` would keep nothing from `other` that `self` does not already hold.
+
+        `num_lits` and `overwrite_line` are left to `merge`, which treats them specially.
+        """
+        return (
+            (self.row or not other.row)
+            and (self.row_map or not other.row_map)
+            and (self.col_ns or not other.col_ns)
+            and (self.existence_only or not other.existence_only)
+            and (self.from_query or not other.from_query)
+            and (self.dynamic or not other.dynamic)
+            and other.cols <= self.cols
+            and other.consts <= self.consts
+            and other.fallbacks <= self.fallbacks
+            and other.zero_clobbers <= self.zero_clobbers
+            and other.overwritten_cols <= self.overwritten_cols
+            and other.pol_key_tags <= self.pol_key_tags
+        )
+
+    def _survives_merge(self, keep_num_lits: bool) -> bool:
+        """True when `merge` would not drop any of this value's own fields."""
+        return not (
+            self.tuple_cols
+            or self.tuple_items
+            or self.dict_items
+            or (self.num_lits and not keep_num_lits)
+        )
+
     def merge(self, other: _Val, *, keep_num_lits: bool = True) -> _Val:
+        """Union of two values, without the per-slot detail (`tuple_*`, `dict_items`).
+
+        Values are immutable, so when one operand already equals the union that operand is
+        returned. Branch and loop joins merge whole environments in which few bindings changed.
+        """
+        if self._survives_merge(keep_num_lits) and (
+            other is self
+            or other is _NO_VAL
+            or (
+                other.overwrite_line in (0, self.overwrite_line)
+                and (not keep_num_lits or other.num_lits <= self.num_lits)
+                and self._covers(other)
+            )
+        ):
+            return self
+        if (
+            other._survives_merge(keep_num_lits)
+            and (other.overwrite_line or not self.overwrite_line)
+            and (
+                self is _NO_VAL
+                or (
+                    (not keep_num_lits or self.num_lits <= other.num_lits)
+                    and other._covers(self)
+                )
+            )
+        ):
+            return other
         return _Val(
             row=self.row or other.row,
             row_map=self.row_map or other.row_map,
@@ -473,12 +532,23 @@ class _Val:
         )
 
 
+# Most expressions carry no policy-table flow at all; they share this one immutable value.
+_NO_VAL = _Val()
+
+
+@dataclass(frozen=True)
+class _HelperParamFlow:
+    """What a helper does with one parameter when a whole policy row is passed in."""
+
+    consumed_attrs: frozenset[str] = frozenset()
+    returned_whole: bool = False
+    dynamic: bool = False
+
+
 @dataclass(frozen=True)
 class _HelperSummary:
     param_names: tuple[str, ...]
-    param_consumed_attrs: dict[int, frozenset[str]]
-    param_returned_whole: frozenset[int]
-    param_dynamic: frozenset[int]
+    param_flow: Callable[[int], _HelperParamFlow]
     returned_cols: frozenset[str] = frozenset()
     guard_cols: frozenset[str] = frozenset()
     returned_consts: frozenset[str] = frozenset()
@@ -749,6 +819,10 @@ def _sql_projection_for_table(
     all_table_cols: frozenset[str] = frozenset(),
 ) -> _Val | None:
     """Extract projected columns for `SELECT <proj> FROM/JOIN <tbl>` when `<tbl>` matches target."""
+    # Cleaning only blanks text out, so a table the raw text never names cannot match below.
+    raw_lower = sql_text.lower()
+    if not any(name in raw_lower for name in sql_table_names):
+        return None
     cleaned_sql = _strip_sql_literals_and_comments(sql_text)
     known_lower = {c.lower(): c for c in all_table_cols}
     matched_vals: list[_Val] = []
@@ -1391,7 +1465,7 @@ class _FlowRunner:
         policy_consts: frozenset[str],
         const_truth: dict[str, bool],
         aliases: dict[str, str],
-        helpers: dict[str, _HelperSummary],
+        helpers: _HelperSummaries | None,
         local_data_classes: frozenset[str] = frozenset(),
         current_class: str | None = None,
         excluded: set[int],
@@ -1407,7 +1481,7 @@ class _FlowRunner:
         self.policy_consts = policy_consts
         self.const_truth = const_truth
         self.aliases = aliases
-        self.helpers = helpers
+        self.helpers: _HelperSummaries | dict[str, _HelperSummary] = helpers or {}
         self.local_data_classes = local_data_classes
         self.current_class = current_class
         self.excluded = excluded
@@ -1517,7 +1591,7 @@ class _FlowRunner:
 
     def eval_expr(self, node: ast.AST | None, env: dict[str, _Val], *, dead: bool = False) -> _Val:
         if node is None or id(node) in self.excluded:
-            return _Val()
+            return _NO_VAL
         if isinstance(node, ast.NamedExpr):
             val = self.eval_expr(node.value, env, dead=dead)
             if not dead and isinstance(node.target, ast.Name):
@@ -1537,11 +1611,11 @@ class _FlowRunner:
                     self._note_query(node)
                 return _Val(row=True, from_query=True)
             if node.id in self.policy_consts:
-                return _Val(consts=frozenset({node.id})) if not dead else _Val()
-            return _Val()
+                return _Val(consts=frozenset({node.id})) if not dead else _NO_VAL
+            return _NO_VAL
         if isinstance(node, ast.JoinedStr):
             parts_txt: list[str] = []
-            merged_js = _Val()
+            merged_js = _NO_VAL
             for part in node.values:
                 if isinstance(part, ast.Constant) and isinstance(part.value, str):
                     parts_txt.append(part.value)
@@ -1560,7 +1634,7 @@ class _FlowRunner:
                             self.acc.saw_existence_query = True
                     else:
                         self.acc.dead_cols.update(proj.cols)
-                    return proj.merge(merged_js, keep_num_lits=False) if not dead else _Val()
+                    return proj.merge(merged_js, keep_num_lits=False) if not dead else _NO_VAL
             return merged_js
         if isinstance(node, ast.Constant):
             if isinstance(node.value, str) and self.sql_table_names:
@@ -1575,14 +1649,14 @@ class _FlowRunner:
                             self.acc.saw_existence_query = True
                     else:
                         self.acc.dead_cols.update(proj.cols)
-                    return proj if not dead else _Val()
+                    return proj if not dead else _NO_VAL
             if (
                 not dead
                 and isinstance(node.value, (int, float))
                 and not isinstance(node.value, bool)
             ):
                 return _Val(num_lits=frozenset({repr(node.value)}))
-            return _Val()
+            return _NO_VAL
         if (
             isinstance(node, ast.UnaryOp)
             and isinstance(node.op, ast.USub)
@@ -1590,7 +1664,7 @@ class _FlowRunner:
             and isinstance(node.operand.value, (int, float))
             and not isinstance(node.operand.value, bool)
         ):
-            return _Val(num_lits=frozenset({repr(-node.operand.value)})) if not dead else _Val()
+            return _Val(num_lits=frozenset({repr(-node.operand.value)})) if not dead else _NO_VAL
         if isinstance(node, ast.BinOp):
             lv = self.eval_expr(node.left, env, dead=dead)
             rv = self.eval_expr(node.right, env, dead=dead)
@@ -1641,7 +1715,7 @@ class _FlowRunner:
                 return _Val(row=True, from_query=True)
             if self._is_model_expr(node.value):
                 if node.attr.startswith("__") and node.attr not in {"__table__", "__mapper__"}:
-                    return _Val()
+                    return _NO_VAL
                 if not dead:
                     self._note_query(node)
                 if node.attr == "objects":
@@ -1651,7 +1725,7 @@ class _FlowRunner:
                 if not node.attr.startswith("__"):
                     if dead:
                         self.acc.dead_cols.add(node.attr)
-                        return _Val()
+                        return _NO_VAL
                     self.acc.touched_cols.add(node.attr)
                     return _Val(
                         cols=frozenset({node.attr}),
@@ -1669,15 +1743,17 @@ class _FlowRunner:
                 if not node.attr.startswith("_"):
                     if dead:
                         self.acc.dead_cols.add(node.attr)
-                        return _Val()
+                        return _NO_VAL
                     self.acc.touched_cols.add(node.attr)
                     return _Val(cols=frozenset({node.attr}), from_query=base.from_query)
             if not base.row and base.tuple_cols and node.attr in base.cols:
                 if dead:
                     self.acc.dead_cols.add(node.attr)
-                    return _Val()
+                    return _NO_VAL
                 self.acc.touched_cols.add(node.attr)
                 return _Val(cols=frozenset({node.attr}), from_query=base.from_query)
+            if base is _NO_VAL:
+                return base
             return _Val(
                 cols=base.cols,
                 consts=base.consts,
@@ -1709,10 +1785,10 @@ class _FlowRunner:
                 if 0 <= idx < len(base.tuple_cols):
                     col = base.tuple_cols[idx]
                     if not col:
-                        return _Val()
+                        return _NO_VAL
                     if dead:
                         self.acc.dead_cols.add(col)
-                        return _Val()
+                        return _NO_VAL
                     self.acc.touched_cols.add(col)
                     return _Val(cols=frozenset({col}), from_query=base.from_query)
             if (
@@ -1724,7 +1800,7 @@ class _FlowRunner:
             ):
                 if dead:
                     self.acc.dead_cols.add(slc.value)
-                    return _Val()
+                    return _NO_VAL
                 self.acc.touched_cols.add(slc.value)
                 return _Val(cols=frozenset({slc.value}), from_query=base.from_query)
             if base.row_map:
@@ -1737,7 +1813,7 @@ class _FlowRunner:
                     col = slc.value
                     if dead:
                         self.acc.dead_cols.add(col)
-                        return _Val()
+                        return _NO_VAL
                     self.acc.touched_cols.add(col)
                     return _Val(cols=frozenset({col}), from_query=base.from_query)
                 if isinstance(slc, ast.Constant) and isinstance(slc.value, int):
@@ -1756,7 +1832,7 @@ class _FlowRunner:
             return self._eval_comprehension(node, env, dead=dead)
         if isinstance(node, ast.Call):
             return self._eval_call(node, env, dead=dead)
-        out = _Val()
+        out = _NO_VAL
         for child in ast.iter_child_nodes(node):
             if isinstance(child, ast.expr):
                 out = out.merge(self.eval_expr(child, env, dead=dead))
@@ -1765,8 +1841,8 @@ class _FlowRunner:
     def _eval_boolop(self, node: ast.BoolOp, env: dict[str, _Val], *, dead: bool) -> _Val:
         if isinstance(node.op, ast.Or):
             seen_live = False
-            primary = _Val()
-            cur = _Val()
+            primary = _NO_VAL
+            cur = _NO_VAL
             for idx, expr_item in enumerate(node.values):
                 cb = _const_bool(expr_item, self.const_truth)
                 if cb is False:
@@ -1801,13 +1877,13 @@ class _FlowRunner:
                     break
             return cur
 
-        cur = _Val()
+        cur = _NO_VAL
         for idx, expr_item in enumerate(node.values):
             cb = _const_bool(expr_item, self.const_truth)
             if cb is False:
                 for rest in node.values[idx:]:
                     self.eval_expr(rest, env, dead=True)
-                return _Val()
+                return _NO_VAL
             cur = cur.merge(self.eval_expr(expr_item, env, dead=dead))
         return cur
 
@@ -1931,7 +2007,7 @@ class _FlowRunner:
                             (k_str, frozenset({override_tok}))
                         )
                         v_val = v_val.merge(_Val(consts=frozenset({override_tok})))
-                    else:
+                    elif v_val is not _NO_VAL:
                         v_val = _Val(
                             row=v_val.row,
                             row_map=v_val.row_map,
@@ -1944,7 +2020,7 @@ class _FlowRunner:
                             overwritten_cols=v_val.overwritten_cols,
                             dynamic=v_val.dynamic,
                         )
-                else:
+                elif v_val is not _NO_VAL:
                     v_val = _Val(
                         row=v_val.row,
                         row_map=v_val.row_map,
@@ -1961,7 +2037,7 @@ class _FlowRunner:
             else:
                 k_val = self.eval_expr(k_node, env, dead=dead)
                 anon.append(k_val.merge(v_val, keep_num_lits=False))
-        merged = _Val()
+        merged = _NO_VAL
         for item_val in (*items_map.values(), *anon):
             merged = merged.merge(item_val)
         return _Val(
@@ -2056,7 +2132,7 @@ class _FlowRunner:
                         self.acc.touched_cols.add(col)
                         self._bind_target(elt, _Val(cols=frozenset({col})), env, lineno=lineno)
                     else:
-                        self._bind_target(elt, _Val(), env, lineno=lineno)
+                        self._bind_target(elt, _NO_VAL, env, lineno=lineno)
                 else:
                     self._bind_target(elt, val, env, lineno=lineno)
         elif isinstance(target, ast.Subscript) and isinstance(target.value, ast.Name):
@@ -2086,7 +2162,7 @@ class _FlowRunner:
                         elif not val.dynamic:
                             val = val.merge(_Val(consts=frozenset({f"{s_key}=<override>"})))
                     d_map[s_key] = val
-                    merged = _Val()
+                    merged = _NO_VAL
                     for dv in d_map.values():
                         merged = merged.merge(dv)
                     env[d_name] = _Val(
@@ -2101,7 +2177,7 @@ class _FlowRunner:
                         dynamic=prev.dynamic or merged.dynamic,
                     )
             else:
-                base_prev = prev if prev is not None else _Val()
+                base_prev = prev if prev is not None else _NO_VAL
                 env[d_name] = base_prev.merge(val)
 
     def _eval_comprehension(
@@ -2166,23 +2242,23 @@ class _FlowRunner:
         ):
             for a in (*node.args, *(kw.value for kw in node.keywords)):
                 self.eval_expr(a, env, dead=True)
-            return _Val()
+            return _NO_VAL
 
         if isinstance(func, ast.Name) and short in {"isinstance", "issubclass"}:
             if short == "issubclass":
-                return _Val()
+                return _NO_VAL
             if node.args and not self._is_model_expr(node.args[0]):
                 a0 = self.eval_expr(node.args[0], env, dead=dead)
                 if not dead and a0.cols and not a0.row:
                     return _Val(cols=a0.cols, fallbacks=a0.fallbacks, dynamic=a0.dynamic)
-            return _Val()
+            return _NO_VAL
 
         if isinstance(func, ast.Name) and short in _PURE_CAST_BUILTINS:
             if dead:
                 for a in (*node.args, *(kw.value for kw in node.keywords)):
                     self.eval_expr(a, env, dead=True)
-                return _Val()
-            cast_out = _Val()
+                return _NO_VAL
+            cast_out = _NO_VAL
             for a in (*node.args, *(kw.value for kw in node.keywords)):
                 av = self.eval_expr(a, env, dead=False)
                 cast_out = cast_out.merge(av, keep_num_lits=False)
@@ -2199,7 +2275,7 @@ class _FlowRunner:
         if isinstance(func, ast.Name) and short == "getattr" and node.args:
             base = self.eval_expr(node.args[0], env, dead=dead)
             fb_val = (
-                self.eval_expr(node.args[2], env, dead=dead) if len(node.args) >= 3 else _Val()
+                self.eval_expr(node.args[2], env, dead=dead) if len(node.args) >= 3 else _NO_VAL
             )
             if base.row and len(node.args) >= 2:
                 attr_arg = node.args[1]
@@ -2207,7 +2283,7 @@ class _FlowRunner:
                     col = attr_arg.value
                     if dead:
                         self.acc.dead_cols.add(col)
-                        return _Val()
+                        return _NO_VAL
                     self.acc.touched_cols.add(col)
                     return _Val(
                         cols=frozenset({col}),
@@ -2268,7 +2344,7 @@ class _FlowRunner:
             if any(av.existence_only for av in arg_vals):
                 return _Val(existence_only=True, from_query=True)
 
-        recv_seed = _Val()
+        recv_seed = _NO_VAL
         if isinstance(func, ast.Attribute):
             if short in {"text", "aliased"} and node.args:
                 return self.eval_expr(node.args[0], env, dead=dead)
@@ -2337,7 +2413,7 @@ class _FlowRunner:
                         col = key_arg.value
                         if dead:
                             self.acc.dead_cols.add(col)
-                            return _Val()
+                            return _NO_VAL
                         self.acc.touched_cols.add(col)
                         return _Val(cols=frozenset({col}), fallbacks=fb)
                     if not dead:
@@ -2356,7 +2432,7 @@ class _FlowRunner:
             ):
                 arg_vals = [self.eval_expr(a, env, dead=dead) for a in node.args]
                 kw_vals = [self.eval_expr(kw.value, env, dead=dead) for kw in node.keywords]
-                comb = _Val()
+                comb = _NO_VAL
                 for av in (*arg_vals, *kw_vals):
                     comb = comb.merge(av)
                 if not dead:
@@ -2371,7 +2447,7 @@ class _FlowRunner:
                         zero_clobbers=prev_c.zero_clobbers | comb.zero_clobbers,
                         dynamic=prev_c.dynamic or comb.dynamic,
                     )
-                return arg_vals[1] if short == "setdefault" and len(arg_vals) >= 2 else _Val()
+                return arg_vals[1] if short == "setdefault" and len(arg_vals) >= 2 else _NO_VAL
             if short in _WHOLE_ROW_SERIALIZERS and node.args:
                 a0 = self.eval_expr(node.args[0], env, dead=dead)
                 if a0.row and not dead:
@@ -2382,22 +2458,23 @@ class _FlowRunner:
                     av = self.eval_expr(a, env, dead=dead)
                     if not dead:
                         self._consume_sink_val(av, lineno=getattr(node, "lineno", 0))
-                return _Val()
-            recv_seed = _Val(
-                cols=recv_val.cols,
-                consts=recv_val.consts,
-                fallbacks=recv_val.fallbacks,
-                zero_clobbers=recv_val.zero_clobbers,
-                overwrite_line=recv_val.overwrite_line,
-                overwritten_cols=recv_val.overwritten_cols,
-                dynamic=recv_val.dynamic,
-            )
+                return _NO_VAL
+            if recv_val is not _NO_VAL:
+                recv_seed = _Val(
+                    cols=recv_val.cols,
+                    consts=recv_val.consts,
+                    fallbacks=recv_val.fallbacks,
+                    zero_clobbers=recv_val.zero_clobbers,
+                    overwrite_line=recv_val.overwrite_line,
+                    overwritten_cols=recv_val.overwritten_cols,
+                    dynamic=recv_val.dynamic,
+                )
 
         if isinstance(func, ast.Name) and short in _TRANSPARENT_WRAPPERS and node.args:
             return self.eval_expr(node.args[0], env, dead=dead)
 
         if isinstance(func, ast.Name) and short in self.local_data_classes:
-            dc_out = _Val()
+            dc_out = _NO_VAL
             call_ln = getattr(node, "lineno", 0)
             for a in node.args:
                 av = self.eval_expr(a, env, dead=dead)
@@ -2461,14 +2538,15 @@ class _FlowRunner:
             ret_dyn = False
             for idx, aval in by_idx.items():
                 if aval.row:
-                    h_cols = helper.param_consumed_attrs.get(idx, frozenset())
+                    p_flow = helper.param_flow(idx)
+                    h_cols = p_flow.consumed_attrs
                     if not dead:
                         self.acc.touched_cols.update(h_cols)
                         self.acc.sink_cols.update(h_cols)
                     out_cols.update(h_cols)
-                    if idx in helper.param_returned_whole:
+                    if p_flow.returned_whole:
                         ret_row = True
-                    if idx in helper.param_dynamic:
+                    if p_flow.dynamic:
                         ret_dyn = True
                         if not dead:
                             self.acc.any_dynamic = True
@@ -2529,6 +2607,8 @@ class _FlowRunner:
                     self.acc.opaque_callees.add(dotted or short or "<call>")
                     res_dyn = True
             out = out.merge(kv, keep_num_lits=False)
+        if out is _NO_VAL and not res_dyn:
+            return out
         return _Val(
             cols=out.cols,
             consts=out.consts,
@@ -2669,7 +2749,7 @@ class _FlowRunner:
                 val = self.eval_expr(stmt.value, env, dead=cur_dead)
                 if not cur_dead:
                     if isinstance(stmt.target, ast.Name):
-                        prev = env.get(stmt.target.id, _Val())
+                        prev = env.get(stmt.target.id, _NO_VAL)
                         env[stmt.target.id] = prev.merge(val, keep_num_lits=False)
                     else:
                         self._consume_sink_val(val, lineno=stmt.lineno)
@@ -2696,7 +2776,7 @@ class _FlowRunner:
                     continue
                 pol = _null_guard_polarity(stmt.test, env, self.policy_cols)
                 truthy_pol, truthy_cols = self._truthy_pol_cols(stmt.test, env)
-                tv = _Val()
+                tv = _NO_VAL
                 if pol is None:
                     tv = self.eval_expr(stmt.test, env, dead=cur_dead)
                     if not cur_dead:
@@ -2745,8 +2825,8 @@ class _FlowRunner:
                 else:
                     all_k = set(env_b) | set(env_o)
                     for k in all_k:
-                        vb = env_b.get(k, _Val())
-                        vo = env_o.get(k, _Val())
+                        vb = env_b.get(k, _NO_VAL)
+                        vo = env_o.get(k, _NO_VAL)
                         if (pol == "null_false" or truthy_pol == "truthy_present") and (
                             bool(vb.cols) or vb.row
                         ):
@@ -2955,194 +3035,158 @@ def _collect_module_context(
     )
 
 
-def _build_helper_summaries(
+class _HelperSummaries:
+    """Summaries of a module's helpers for one policy table, each computed on first use.
+
+    A summary is a pure function of the helper's body and of the summaries of the helpers it
+    calls (`callees`), so running only the helpers and parameters a caller asks about gives the
+    same answers as running every scope in advance.
+    """
+
+    def __init__(
+        self,
+        scopes: dict[str, tuple[int, list[ast.stmt], tuple[str, ...]]],
+        *,
+        all_table_cols: frozenset[str],
+        policy_cols: frozenset[str],
+        is_pure_policy_schema: bool,
+        model_symbols: frozenset[str],
+        sql_table_names: set[str],
+        policy_consts: frozenset[str],
+        const_truth: dict[str, bool],
+        aliases: dict[str, str],
+        local_data_classes: frozenset[str],
+        module_env: dict[str, _Val],
+        excluded: set[int],
+        callees: _HelperSummaries | None = None,
+    ) -> None:
+        self._scopes = scopes
+        self._all_table_cols = all_table_cols
+        self._policy_cols = policy_cols
+        self._is_pure_policy_schema = is_pure_policy_schema
+        self._model_symbols = model_symbols
+        self._sql_table_names = sql_table_names
+        self._policy_consts = policy_consts
+        self._const_truth = const_truth
+        self._aliases = aliases
+        self._local_data_classes = local_data_classes
+        self._module_env = module_env
+        self._excluded = excluded
+        self._callees = callees
+        self._summaries: dict[str, _HelperSummary] = {}
+        self._param_flows: dict[tuple[str, int], _HelperParamFlow] = {}
+
+    def __contains__(self, fn_name: str) -> bool:
+        return fn_name in self._scopes
+
+    def __getitem__(self, fn_name: str) -> _HelperSummary:
+        summary = self._summaries.get(fn_name)
+        if summary is None:
+            summary = self._summaries[fn_name] = self._summarize(fn_name)
+        return summary
+
+    def get(self, fn_name: str) -> _HelperSummary | None:
+        return self[fn_name] if fn_name in self._scopes else None
+
+    def compute_all(self) -> None:
+        """Fill every summary without nesting one helper's evaluation inside another's."""
+        if self._callees is not None:
+            self._callees.compute_all()
+        for fn_name, (_lineno, _body, pnames) in self._scopes.items():
+            for idx in range(len(pnames)):
+                self._param_flow(fn_name, idx)
+            self[fn_name]
+
+    def _runner(
+        self, fn_name: str, model_symbols: frozenset[str], sql_table_names: set[str]
+    ) -> _FlowRunner:
+        return _FlowRunner(
+            all_table_cols=self._all_table_cols,
+            policy_cols=self._policy_cols,
+            is_pure_policy_schema=self._is_pure_policy_schema,
+            model_symbols=model_symbols,
+            sql_table_names=sql_table_names,
+            policy_consts=self._policy_consts,
+            const_truth=self._const_truth,
+            aliases=self._aliases,
+            helpers=self._callees,
+            local_data_classes=self._local_data_classes,
+            current_class=fn_name.partition(".")[0] if "." in fn_name else None,
+            excluded=self._excluded,
+        )
+
+    def _param_flow(self, fn_name: str, idx: int) -> _HelperParamFlow:
+        _lineno, body, pnames = self._scopes[fn_name]
+        if idx >= len(pnames):
+            return _HelperParamFlow()
+        flow = self._param_flows.get((fn_name, idx))
+        if flow is None:
+            runner = self._runner(fn_name, frozenset(), set())
+            whole_flag: list[str] = []
+            runner.run_stmts(body, {pnames[idx]: _Val(row=True)}, returned_whole_flag=whole_flag)
+            flow = self._param_flows[(fn_name, idx)] = _HelperParamFlow(
+                consumed_attrs=frozenset(
+                    runner.acc.touched_cols if whole_flag else runner.acc.sink_cols
+                ),
+                returned_whole=bool(whole_flag),
+                dynamic=bool(runner.acc.any_dynamic or runner.acc.opaque_callees),
+            )
+        return flow
+
+    def _summarize(self, fn_name: str) -> _HelperSummary:
+        _lineno, body, pnames = self._scopes[fn_name]
+        runner = self._runner(fn_name, self._model_symbols, self._sql_table_names)
+        ret_tid_whole: list[str] = []
+        runner.run_stmts(body, dict(self._module_env), returned_whole_flag=ret_tid_whole)
+        ret_cols = frozenset(runner.acc.return_cols)
+        return _HelperSummary(
+            param_names=pnames,
+            param_flow=functools.partial(self._param_flow, fn_name),
+            returned_cols=ret_cols,
+            guard_cols=frozenset(runner.acc.sink_cols - ret_cols),
+            returned_consts=frozenset(runner.acc.return_consts),
+            returns_tid_row=bool(ret_tid_whole),
+            returns_tid_row_map=("map" in ret_tid_whole),
+            has_direct_query=(runner.acc.first_query_line > 0),
+        )
+
+
+@dataclass(frozen=True)
+class _ModuleFlowContext:
+    """Everything the read analysis derives from a module's source alone.
+
+    Holds `tree` because `excluded` identifies nodes by `id()`, which stays unique only while
+    the nodes are alive.
+    """
+
+    tree: ast.Module
+    excluded: set[int]
+    scopes: dict[str, tuple[int, list[ast.stmt], tuple[str, ...]]]
+    class_scopes: dict[str, tuple[int, list[ast.stmt]]]
+    local_data_classes: frozenset[str]
+    top_stmts: list[ast.stmt]
+    aliases: dict[str, str]
+    policy_consts: frozenset[str]
+    const_truth: dict[str, bool]
+    method_aliases: dict[str, list[str]]
+    direct_calls: dict[str, set[str]]
+
+
+# Module contexts shared by the per-table analyses of one module, keyed by everything they depend
+# on. Callers own the dict and drop it after the module, so it never outlives a scan.
+ModuleFlowMemo = dict[tuple[str, tuple[str, ...], tuple[str, ...]], _ModuleFlowContext | None]
+
+
+def _collect_direct_calls(
     scopes: dict[str, tuple[int, list[ast.stmt], tuple[str, ...]]],
-    *,
-    all_table_cols: frozenset[str],
-    policy_cols: frozenset[str],
-    is_pure_policy_schema: bool,
-    model_symbols: frozenset[str],
-    sql_table_names: set[str],
-    policy_consts: frozenset[str],
-    const_truth: dict[str, bool],
-    aliases: dict[str, str],
-    local_data_classes: frozenset[str],
-    module_env: dict[str, _Val],
+    method_aliases: dict[str, list[str]],
     excluded: set[int],
-) -> dict[str, _HelperSummary]:
-    summaries: dict[str, _HelperSummary] = {}
-    for _pass_idx in range(2):
-        next_summaries: dict[str, _HelperSummary] = {}
-        for fn_name, (_lineno, body, pnames) in scopes.items():
-            cur_cls = fn_name.partition(".")[0] if "." in fn_name else None
-            consumed_by_param: dict[int, frozenset[str]] = {}
-            returned_whole: set[int] = set()
-            dyn_params: set[int] = set()
-            for idx, pname in enumerate(pnames):
-                runner = _FlowRunner(
-                    all_table_cols=all_table_cols,
-                    policy_cols=policy_cols,
-                    is_pure_policy_schema=is_pure_policy_schema,
-                    model_symbols=frozenset(),
-                    sql_table_names=set(),
-                    policy_consts=policy_consts,
-                    const_truth=const_truth,
-                    aliases=aliases,
-                    helpers=summaries,
-                    local_data_classes=local_data_classes,
-                    current_class=cur_cls,
-                    excluded=excluded,
-                )
-                whole_flag: list[str] = []
-                runner.run_stmts(body, {pname: _Val(row=True)}, returned_whole_flag=whole_flag)
-                if whole_flag:
-                    returned_whole.add(idx)
-                    consumed_by_param[idx] = frozenset(runner.acc.touched_cols)
-                elif runner.acc.sink_cols:
-                    consumed_by_param[idx] = frozenset(runner.acc.sink_cols)
-                if runner.acc.any_dynamic or runner.acc.opaque_callees:
-                    dyn_params.add(idx)
-
-            base_runner = _FlowRunner(
-                all_table_cols=all_table_cols,
-                policy_cols=policy_cols,
-                is_pure_policy_schema=is_pure_policy_schema,
-                model_symbols=model_symbols,
-                sql_table_names=sql_table_names,
-                policy_consts=policy_consts,
-                const_truth=const_truth,
-                aliases=aliases,
-                helpers=summaries,
-                local_data_classes=local_data_classes,
-                current_class=cur_cls,
-                excluded=excluded,
-            )
-            ret_tid_whole: list[str] = []
-            base_runner.run_stmts(body, dict(module_env), returned_whole_flag=ret_tid_whole)
-            ret_cols = frozenset(base_runner.acc.return_cols)
-            next_summaries[fn_name] = _HelperSummary(
-                param_names=pnames,
-                param_consumed_attrs=consumed_by_param,
-                param_returned_whole=frozenset(returned_whole),
-                param_dynamic=frozenset(dyn_params),
-                returned_cols=ret_cols,
-                guard_cols=frozenset(base_runner.acc.sink_cols - ret_cols),
-                returned_consts=frozenset(base_runner.acc.return_consts),
-                returns_tid_row=bool(ret_tid_whole),
-                returns_tid_row_map=("map" in ret_tid_whole),
-                has_direct_query=(base_runner.acc.first_query_line > 0),
-            )
-        summaries = next_summaries
-    return summaries
-
-
-def analyze_module_policy_table_read(
-    source: str,
-    *,
-    table_label: str,
-    table_columns: Sequence[str],
-    policy_columns: Sequence[str],
-    active_scopes: Sequence[str],
-    write_scopes: set[str],
-    func_calls: dict[str, frozenset[str]],
-    model_symbols: set[str],
-    sql_table_names: set[str],
-    declared_policy_consts: Sequence[str] = (),
-    active_tokens: Sequence[str] | None = None,
-) -> list[ScopePolicyReadAnalysis]:
-    """Analyze per-scope policy column consumption for one `(module, policy_table)` pair."""
-    if not policy_columns:
-        return []
-    try:
-        tree = ast.parse(source)
-    except (SyntaxError, ValueError):
-        return []
-
-    tokens = tuple(active_tokens) if active_tokens is not None else get_active_policy_tokens()
-    excluded = _excluded_type_checking_ids(tree)
-    (
-        scopes,
-        class_scopes,
-        local_data_classes,
-        top_stmts,
-        aliases,
-        policy_consts,
-        const_truth,
-        method_aliases,
-    ) = _collect_module_context(tree, excluded, tokens, declared_policy_consts)
-    all_cols_set = frozenset(table_columns) | frozenset(policy_columns)
-    policy_col_set = frozenset(policy_columns)
-    norm_sql_names = {s.rpartition(".")[2].lower() or s.lower() for s in sql_table_names}
-    norm_sql_names.add(table_label.rpartition(".")[2].lower() or table_label.lower())
-
-    tbl_norm = _normalize_ident_upper(table_label.rpartition(".")[2] or table_label)
-    tbl_parts = set(tbl_norm.split("_")) if tbl_norm else set()
-    non_structural_table_cols = {c for c in all_cols_set if not _is_structural_col(c)}
-    is_pure_policy_schema = bool(
-        non_structural_table_cols and non_structural_table_cols <= policy_col_set
-    )
-    is_policy_named_table = bool(tbl_parts & _POLICY_TABLE_STEMS)
-    pol_domain_stems = frozenset().union(*(_meaningful_domain_stems(c) for c in policy_columns))
-
-    top_seed_runner = _FlowRunner(
-        all_table_cols=all_cols_set,
-        policy_cols=policy_col_set,
-        is_pure_policy_schema=is_pure_policy_schema,
-        model_symbols=frozenset(model_symbols),
-        sql_table_names=norm_sql_names,
-        policy_consts=policy_consts,
-        const_truth=const_truth,
-        aliases=aliases,
-        helpers={},
-        local_data_classes=local_data_classes,
-        excluded=excluded,
-    )
-    raw_top_env: dict[str, _Val] = {}
-    top_seed_runner.run_stmts(top_stmts, raw_top_env)
-    module_env: dict[str, _Val] = {
-        k: v
-        for k, v in raw_top_env.items()
-        if v.row or v.cols or v.existence_only or v.from_query
-    }
-
-    helpers = _build_helper_summaries(
-        scopes,
-        all_table_cols=all_cols_set,
-        policy_cols=policy_col_set,
-        is_pure_policy_schema=is_pure_policy_schema,
-        model_symbols=frozenset(model_symbols),
-        sql_table_names=norm_sql_names,
-        policy_consts=policy_consts,
-        const_truth=const_truth,
-        aliases=aliases,
-        local_data_classes=local_data_classes,
-        module_env=module_env,
-        excluded=excluded,
-    )
-
+) -> dict[str, set[str]]:
+    """Module scopes each function body calls directly (`self.x()`, `Cls().x()`, `x()`)."""
     scope_names_set = set(scopes)
-    trans_calls: dict[str, set[str]] = {}
-    for k, v in func_calls.items():
-        if k == "*" or k in scope_names_set or k in class_scopes:
-            k_targets = [k]
-        else:
-            mapped_k = method_aliases.get(k, ())
-            k_targets = list(mapped_k) if len(mapped_k) == 1 else []
-        if not k_targets:
-            continue
-        v_resolved: set[str] = set()
-        for cal in v:
-            if cal in scope_names_set:
-                v_resolved.add(cal)
-            elif len(method_aliases.get(cal, ())) == 1:
-                v_resolved.add(method_aliases[cal][0])
-            else:
-                v_resolved.add(cal)
-        for kt in k_targets:
-            trans_calls.setdefault(kt, set()).update(v_resolved)
-
+    direct_calls: dict[str, set[str]] = {}
     for fn_name, (_ln, fn_body, _pnames) in scopes.items():
-        s_set = trans_calls.setdefault(fn_name, set())
+        s_set = direct_calls.setdefault(fn_name, set())
         cls_prefix = fn_name.partition(".")[0] if "." in fn_name else None
         for st in fn_body:
             for nd in ast.walk(st):
@@ -3175,6 +3219,204 @@ def analyze_module_policy_table_read(
                                 cal_s = method_aliases[attr_n][0]
                     if cal_s in scope_names_set and cal_s != fn_name:
                         s_set.add(cal_s)
+    return direct_calls
+
+
+def _module_flow_context(
+    source: str,
+    active_tokens: tuple[str, ...],
+    declared_policy_consts: tuple[str, ...],
+    memo: ModuleFlowMemo | None,
+) -> _ModuleFlowContext | None:
+    """Parse `source` once per `memo`; `None` when it is not valid Python."""
+    key = (source, active_tokens, declared_policy_consts)
+    if memo is not None and key in memo:
+        return memo[key]
+    ctx: _ModuleFlowContext | None = None
+    try:
+        tree = ast.parse(source)
+    except (SyntaxError, ValueError):
+        pass
+    else:
+        excluded = _excluded_type_checking_ids(tree)
+        (
+            scopes,
+            class_scopes,
+            local_data_classes,
+            top_stmts,
+            aliases,
+            policy_consts,
+            const_truth,
+            method_aliases,
+        ) = _collect_module_context(tree, excluded, active_tokens, declared_policy_consts)
+        ctx = _ModuleFlowContext(
+            tree=tree,
+            excluded=excluded,
+            scopes=scopes,
+            class_scopes=class_scopes,
+            local_data_classes=local_data_classes,
+            top_stmts=top_stmts,
+            aliases=aliases,
+            policy_consts=policy_consts,
+            const_truth=const_truth,
+            method_aliases=method_aliases,
+            direct_calls=_collect_direct_calls(scopes, method_aliases, excluded),
+        )
+    if memo is not None:
+        memo[key] = ctx
+    return ctx
+
+
+def analyze_module_policy_table_read(
+    source: str,
+    *,
+    table_label: str,
+    table_columns: Sequence[str],
+    policy_columns: Sequence[str],
+    active_scopes: Sequence[str],
+    write_scopes: set[str],
+    func_calls: dict[str, frozenset[str]],
+    model_symbols: set[str],
+    sql_table_names: set[str],
+    declared_policy_consts: Sequence[str] = (),
+    active_tokens: Sequence[str] | None = None,
+    memo: ModuleFlowMemo | None = None,
+) -> list[ScopePolicyReadAnalysis]:
+    """Analyze per-scope policy column consumption for one `(module, policy_table)` pair.
+
+    Pass one `memo` dict for all tables of a module to parse its source only once.
+    """
+    if not policy_columns:
+        return []
+    tokens = tuple(active_tokens) if active_tokens is not None else get_active_policy_tokens()
+    ctx = _module_flow_context(source, tokens, tuple(declared_policy_consts), memo)
+    if ctx is None:
+        return []
+
+    def _run(*, precompute_helpers: bool) -> list[ScopePolicyReadAnalysis]:
+        return _analyze_table_read(
+            ctx,
+            table_label=table_label,
+            table_columns=table_columns,
+            policy_columns=policy_columns,
+            active_scopes=active_scopes,
+            write_scopes=write_scopes,
+            func_calls=func_calls,
+            model_symbols=model_symbols,
+            sql_table_names=sql_table_names,
+            precompute_helpers=precompute_helpers,
+        )
+
+    try:
+        return _run(precompute_helpers=False)
+    except RecursionError:
+        # A helper summarized on demand runs on top of its caller's stack. For very deeply nested
+        # code, summarize every helper from this level first, which needs no extra depth.
+        return _run(precompute_helpers=True)
+
+
+def _analyze_table_read(
+    ctx: _ModuleFlowContext,
+    *,
+    table_label: str,
+    table_columns: Sequence[str],
+    policy_columns: Sequence[str],
+    active_scopes: Sequence[str],
+    write_scopes: set[str],
+    func_calls: dict[str, frozenset[str]],
+    model_symbols: set[str],
+    sql_table_names: set[str],
+    precompute_helpers: bool,
+) -> list[ScopePolicyReadAnalysis]:
+    excluded = ctx.excluded
+    scopes = ctx.scopes
+    class_scopes = ctx.class_scopes
+    local_data_classes = ctx.local_data_classes
+    top_stmts = ctx.top_stmts
+    aliases = ctx.aliases
+    policy_consts = ctx.policy_consts
+    const_truth = ctx.const_truth
+    method_aliases = ctx.method_aliases
+    all_cols_set = frozenset(table_columns) | frozenset(policy_columns)
+    policy_col_set = frozenset(policy_columns)
+    norm_sql_names = {s.rpartition(".")[2].lower() or s.lower() for s in sql_table_names}
+    norm_sql_names.add(table_label.rpartition(".")[2].lower() or table_label.lower())
+
+    tbl_norm = _normalize_ident_upper(table_label.rpartition(".")[2] or table_label)
+    tbl_parts = set(tbl_norm.split("_")) if tbl_norm else set()
+    non_structural_table_cols = {c for c in all_cols_set if not _is_structural_col(c)}
+    is_pure_policy_schema = bool(
+        non_structural_table_cols and non_structural_table_cols <= policy_col_set
+    )
+    is_policy_named_table = bool(tbl_parts & _POLICY_TABLE_STEMS)
+    pol_domain_stems = frozenset().union(*(_meaningful_domain_stems(c) for c in policy_columns))
+
+    top_seed_runner = _FlowRunner(
+        all_table_cols=all_cols_set,
+        policy_cols=policy_col_set,
+        is_pure_policy_schema=is_pure_policy_schema,
+        model_symbols=frozenset(model_symbols),
+        sql_table_names=norm_sql_names,
+        policy_consts=policy_consts,
+        const_truth=const_truth,
+        aliases=aliases,
+        helpers=None,
+        local_data_classes=local_data_classes,
+        excluded=excluded,
+    )
+    raw_top_env: dict[str, _Val] = {}
+    top_seed_runner.run_stmts(top_stmts, raw_top_env)
+    module_env: dict[str, _Val] = {
+        k: v
+        for k, v in raw_top_env.items()
+        if v.row or v.cols or v.existence_only or v.from_query
+    }
+
+    # Two passes: the summaries used below see their own callees' summaries, which see none.
+    helpers: _HelperSummaries | None = None
+    for _pass_idx in range(2):
+        helpers = _HelperSummaries(
+            scopes,
+            all_table_cols=all_cols_set,
+            policy_cols=policy_col_set,
+            is_pure_policy_schema=is_pure_policy_schema,
+            model_symbols=frozenset(model_symbols),
+            sql_table_names=norm_sql_names,
+            policy_consts=policy_consts,
+            const_truth=const_truth,
+            aliases=aliases,
+            local_data_classes=local_data_classes,
+            module_env=module_env,
+            excluded=excluded,
+            callees=helpers,
+        )
+    assert helpers is not None
+    if precompute_helpers:
+        helpers.compute_all()
+
+    scope_names_set = set(scopes)
+    trans_calls: dict[str, set[str]] = {}
+    for k, v in func_calls.items():
+        if k == "*" or k in scope_names_set or k in class_scopes:
+            k_targets = [k]
+        else:
+            mapped_k = method_aliases.get(k, ())
+            k_targets = list(mapped_k) if len(mapped_k) == 1 else []
+        if not k_targets:
+            continue
+        v_resolved: set[str] = set()
+        for cal in v:
+            if cal in scope_names_set:
+                v_resolved.add(cal)
+            elif len(method_aliases.get(cal, ())) == 1:
+                v_resolved.add(method_aliases[cal][0])
+            else:
+                v_resolved.add(cal)
+        for kt in k_targets:
+            trans_calls.setdefault(kt, set()).update(v_resolved)
+
+    for fn_name, direct in ctx.direct_calls.items():
+        trans_calls.setdefault(fn_name, set()).update(direct)
     for _ in range(6):
         changed_tc = False
         for sc_k, c_set in list(trans_calls.items()):
@@ -3196,21 +3438,22 @@ def analyze_module_policy_table_read(
         active_set = {"*"}
     model_sym_set = frozenset(model_symbols)
 
+    @functools.cache
+    def _fn_has_write_evidence(fn_name: str) -> bool:
+        return _scope_has_write_evidence(scopes[fn_name][1], model_symbols=model_sym_set)
+
     def _scope_or_callees_have_write(sc_name: str) -> bool:
         if sc_name == "*":
             return _scope_has_write_evidence(top_stmts, model_symbols=model_sym_set)
-        sc_stmts = (
-            scopes[sc_name][1]
+        if (
+            _fn_has_write_evidence(sc_name)
             if sc_name in scopes
-            else (class_scopes[sc_name][1] if sc_name in class_scopes else ())
-        )
-        if _scope_has_write_evidence(sc_stmts, model_symbols=model_sym_set):
+            else sc_name in class_scopes
+            and _scope_has_write_evidence(class_scopes[sc_name][1], model_symbols=model_sym_set)
+        ):
             return True
         return any(
-            (
-                cal in scopes
-                and _scope_has_write_evidence(scopes[cal][1], model_symbols=model_sym_set)
-            )
+            (cal in scopes and _fn_has_write_evidence(cal))
             or (cal not in scopes and cal not in method_aliases and cal in write_scopes)
             for cal in trans_calls.get(sc_name, ())
         )
@@ -3245,8 +3488,8 @@ def analyze_module_policy_table_read(
         sc
         for sc in active_set
         if sc in helpers
-        and helpers[sc].returns_tid_row
         and any(sc in trans_calls.get(other, ()) for other in (active_set - {sc}))
+        and helpers[sc].returns_tid_row
     }
     target_scopes = sorted(active_set - internal_loaders_with_caller) or sorted(active_set)
 

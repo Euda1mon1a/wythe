@@ -11,6 +11,9 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Literal
 
+from app.core.ast_walk import child_nodes, walk_nodes
+from app.core.scan_memo import scan_memo
+
 _MAX_CONST_INT_BITS = 256
 _MAX_CONST_ABS_FLOAT = 1e100
 
@@ -429,7 +432,7 @@ def _safe_unparse(node: ast.AST, max_chars: int | None = None) -> str:
 
 def _collect_comp_targets(node: ast.AST) -> set[str]:
     bound: set[str] = set()
-    for sub in ast.walk(node):
+    for sub in walk_nodes(node):
         if isinstance(sub, ast.comprehension):
             for t in ast.walk(sub.target):
                 if isinstance(t, ast.Name):
@@ -469,7 +472,7 @@ def _collect_ident_roots(node: ast.AST | None, extra_skip: set[str] | None = Non
             if cur.id not in skip and not cur.id.isupper():
                 found.append(cur.id)
             continue
-        stack.extend(reversed(list(ast.iter_child_nodes(cur))))
+        stack.extend(reversed(child_nodes(cur)))
     return list(dict.fromkeys(found))
 
 
@@ -686,9 +689,9 @@ def _is_db_query_expr(expr: ast.AST) -> tuple[bool, str | None]:
     return False, None
 
 
-def _extract_guarded_iterables(func_node: ast.FunctionDef | ast.AsyncFunctionDef) -> set[str]:
+def _extract_guarded_iterables(func_nodes: list[ast.AST]) -> set[str]:
     guarded: set[str] = set()
-    for sub in ast.walk(func_node):
+    for sub in func_nodes:
         if isinstance(sub, ast.Assert):
             guarded.update(_collect_ident_roots(sub.test))
         elif isinstance(sub, ast.If):
@@ -750,7 +753,8 @@ def _analyze_function(
         if any(p.endswith(suf) for suf in ("_rows", "policy_rows", "penalty_rows", "weight_rows", "rule_rows")):
             queried_vars[p] = p
 
-    guarded_vars = _extract_guarded_iterables(fn_node)
+    dfs_all = _dfs_nodes(fn_node)
+    guarded_vars = _extract_guarded_iterables(dfs_all)
     seen_calls: set[int] = set()
     seen_trunc_calls: set[int] = set()
     seen_vars: set[tuple[str, str, int]] = set()
@@ -785,7 +789,7 @@ def _analyze_function(
                 )
             )
 
-    for stmt in _dfs_nodes(fn_node):
+    for stmt in dfs_all:
         assign_t0: ast.AST | None = None
         val_expr: ast.AST | None = None
         if isinstance(stmt, ast.Assign) and len(stmt.targets) == 1:
@@ -847,6 +851,7 @@ def _analyze_function(
 
     return _finish_function_pass(
         fn_node=fn_node,
+        dfs_all=dfs_all,
         rel_path=rel_path,
         qual_name=qual_name,
         has_cpsat_import=has_cpsat_import,
@@ -883,8 +888,7 @@ def _dfs_nodes(root: ast.AST) -> list[ast.AST]:
     while stack:
         cur = stack.pop()
         ordered.append(cur)
-        children = list(ast.iter_child_nodes(cur))
-        stack.extend(reversed(children))
+        stack.extend(reversed(child_nodes(cur)))
     return ordered
 
 
@@ -894,6 +898,7 @@ MAX_MODULE_OBJECTIVE_TERMS = 1024
 def _finish_function_pass(
     *,
     fn_node: ast.FunctionDef | ast.AsyncFunctionDef,
+    dfs_all: list[ast.AST],
     rel_path: str,
     qual_name: str,
     has_cpsat_import: bool,
@@ -935,7 +940,6 @@ def _finish_function_pass(
     eff_obj_budget = (
         obj_term_budget if obj_term_budget is not None else [MAX_MODULE_OBJECTIVE_TERMS]
     )
-    dfs_all = _dfs_nodes(fn_node)
     assign_lhs_by_val_id: dict[int, str] = {}
     for n in dfs_all:
         if isinstance(n, ast.Assign) and len(n.targets) == 1:
@@ -1490,11 +1494,53 @@ def _analyze_module_ast(tree: ast.Module, rel_path: str) -> tuple[CpSatModuleMod
     )
 
 
+def _read_and_analyze_module(
+    resolved_f: Path, rel_posix: str
+) -> tuple[CpSatModuleModel, set[str]] | None:
+    """Read one bounded regular file and analyse it, or `None` when it cannot be used."""
+    flags = os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_NONBLOCK", 0)
+    try:
+        fd = os.open(resolved_f, flags)
+        try:
+            st = os.fstat(fd)
+            if not stat.S_ISREG(st.st_mode) or st.st_size > _max_py_file_bytes:
+                return None
+            chunks: list[bytes] = []
+            total = 0
+            while True:
+                chunk = os.read(fd, min(65536, _max_py_file_bytes + 1 - total))
+                if not chunk:
+                    break
+                chunks.append(chunk)
+                total += len(chunk)
+                if total > _max_py_file_bytes:
+                    raise ValueError("file exceeds byte cap")
+            src = b"".join(chunks).decode("utf-8", errors="replace")
+        finally:
+            os.close(fd)
+        return _analyze_module_ast(ast.parse(src, filename=rel_posix), rel_posix)
+    except (OSError, ValueError, SyntaxError, RecursionError):
+        return None
+
+
 def extract_repo_cpsat_models(
     repo_root: Path | str,
     backend_subdir: str | None = None,
 ) -> CpSatRepoExtraction:
-    """Statically inspect Python modules in `repo_root` for OR-Tools CP-SAT lineage."""
+    """Statically inspect Python modules in `repo_root` for OR-Tools CP-SAT lineage.
+
+    The plugin's hooks each ask for this in one scan, so a scan keeps the answer (read-only).
+    """
+    return scan_memo(
+        ("cpsat-repo", str(repo_root), backend_subdir),
+        lambda: _extract_repo_cpsat_models(repo_root, backend_subdir),
+    )
+
+
+def _extract_repo_cpsat_models(
+    repo_root: Path | str,
+    backend_subdir: str | None,
+) -> CpSatRepoExtraction:
     if "\x00" in str(repo_root):
         return CpSatRepoExtraction(
             repo_root=str(repo_root),
@@ -1578,33 +1624,15 @@ def extract_repo_cpsat_models(
 
     raw_models: dict[str, CpSatModuleModel] = {}
     refs_by_file: dict[str, set[str]] = {}
-    flags = os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_NONBLOCK", 0)
     for rel_posix, resolved_f in sorted(py_files, key=lambda item: item[0]):
-        try:
-            fd = os.open(resolved_f, flags)
-            try:
-                st = os.fstat(fd)
-                if not stat.S_ISREG(st.st_mode) or st.st_size > _max_py_file_bytes:
-                    continue
-                chunks: list[bytes] = []
-                total = 0
-                while True:
-                    chunk = os.read(fd, min(65536, _max_py_file_bytes + 1 - total))
-                    if not chunk:
-                        break
-                    chunks.append(chunk)
-                    total += len(chunk)
-                    if total > _max_py_file_bytes:
-                        raise ValueError("file exceeds byte cap")
-                src = b"".join(chunks).decode("utf-8", errors="replace")
-            finally:
-                os.close(fd)
-            tree = ast.parse(src, filename=rel_posix)
-            mod_model, ext_refs = _analyze_module_ast(tree, rel_posix)
-        except (OSError, ValueError, SyntaxError, RecursionError):
+        # The backend-only and whole-repo extractions of one scan overlap file by file.
+        analyzed = scan_memo(
+            ("cpsat-module", str(resolved_f), rel_posix),
+            lambda f=resolved_f, rel=rel_posix: _read_and_analyze_module(f, rel),
+        )
+        if analyzed is None:
             continue
-        raw_models[rel_posix] = mod_model
-        refs_by_file[rel_posix] = ext_refs
+        raw_models[rel_posix], refs_by_file[rel_posix] = analyzed
 
     repo_has_obj = any(m.objectives for m in raw_models.values() if m.is_cpsat_module)
     all_active_refs: set[str] = set()

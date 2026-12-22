@@ -46,6 +46,7 @@ from app.adapters.typescript_nextjs import _skip_template_expr
 from app.core.clock import utc_now, utc_today, valid_until_from
 from app.core.policy_context import policy_tokens_scope
 from app.core.safe_git import SafeGitError, run_safe_git
+from app.core.scan_memo import scan_memo_scope
 from app.models import PolicyVocabulary, ScanSnapshot, StackProfile, TargetProject
 from app.schemas.atlas import (
     AtlasEdge,
@@ -784,6 +785,7 @@ def _reconcile_post_plugin_node_states(manip: ManipulatorExtractionResult) -> No
             node.status = "gray_zone"
 
 
+@scan_memo_scope()
 def run_target_scan(
     session: Session,
     target: TargetProject,

@@ -5,9 +5,11 @@ from __future__ import annotations
 import ast
 import builtins
 import re
+from collections.abc import Iterable
 from dataclasses import dataclass, field
 
 from app.adapters.python_policy_consumption import is_algorithmic_or_protocol_constant
+from app.core.ast_walk import child_nodes, walk_nodes
 from app.core.policy_context import get_active_policy_tokens, name_has_policy_token
 
 _SQL_IDENT = r'(?:"?[A-Za-z_][A-Za-z0-9_]*"?\.)?"?[A-Za-z_][A-Za-z0-9_]*"?'
@@ -323,14 +325,14 @@ def _included_router_target(
     return _included_router_module(inc_target, aliases, import_sources, router_vars)
 
 
-def _excluded_ids(tree: ast.AST) -> set[int]:
+def _excluded_ids(nodes: Iterable[ast.AST]) -> set[int]:
     excluded: set[int] = set()
 
     def mark(sub: ast.AST | None) -> None:
         if sub is not None:
-            excluded.update(id(c) for c in ast.walk(sub))
+            excluded.update([id(c) for c in walk_nodes(sub)])
 
-    for node in ast.walk(tree):
+    for node in nodes:
         if isinstance(node, ast.If):
             t = node.test
             if isinstance(t, ast.Constant):
@@ -358,7 +360,7 @@ _BUILTIN_NAMES = frozenset(dir(builtins))
 
 
 def _absolute_import_bindings(
-    tree: ast.AST, module_name: str, rel_path: str, excluded: set[int] | None = None
+    nodes: Iterable[ast.AST], module_name: str, rel_path: str, excluded: set[int] | None = None
 ) -> list[tuple[str, str, str, str, int]]:
     """(local_name, absolute 'module.orig', orig_name, src_mod, level) for runtime `from ... import`."""
     skip = excluded or set()
@@ -366,7 +368,7 @@ def _absolute_import_bindings(
     if not rel_path.endswith("__init__.py"):
         own_pkg = own_pkg.rpartition(".")[0]
     out: list[tuple[str, str, str, str, int]] = []
-    for n in ast.walk(tree):
+    for n in nodes:
         if not isinstance(n, ast.ImportFrom) or id(n) in skip:
             continue
         src_mod = n.module or ""
@@ -428,7 +430,7 @@ def _fn_local_names(fn: ast.FunctionDef | ast.AsyncFunctionDef) -> set[str]:
             nonlocals.update(cur.names)
         elif isinstance(cur, ast.Global):
             bound.update(cur.names)
-        queue.extend(ast.iter_child_nodes(cur))
+        queue.extend(child_nodes(cur))
     return bound - nonlocals
 
 
@@ -769,7 +771,7 @@ def _live_param_expr_nodes(
                     live, defs, stored = walk_expr(k_e, live, defs, stored, guarded)
                     live, defs, stored = walk_expr(v_e, live, defs, stored, guarded)
                 return live, defs, stored
-            for ch in ast.iter_child_nodes(expr):
+            for ch in child_nodes(expr):
                 if isinstance(ch, ast.expr):
                     live, defs, stored = walk_expr(ch, live, defs, stored, guarded)
             return live, defs, stored
@@ -1287,7 +1289,7 @@ def _live_param_expr_nodes(
                     defs = _merge_defs(*(cd_i for _, cd_i, _ in c_branches))
                     stored = _merge_stored([(cl, cs) for cl, _, cs in c_branches])
                 else:
-                    for ch in ast.iter_child_nodes(s):
+                    for ch in child_nodes(s):
                         if isinstance(ch, ast.expr):
                             live, defs, stored = walk_expr(ch, live, defs, stored, guarded)
                         elif isinstance(ch, ast.stmt):
@@ -1326,10 +1328,10 @@ def _live_param_expr_nodes(
     return live_calls, frozenset(required_attrs)
 
 
-def _injected_param_profiles(tree: ast.AST, excluded: set[int]) -> dict[int, dict[str, frozenset[str]]]:
+def _injected_param_profiles(nodes: Iterable[ast.AST], excluded: set[int]) -> dict[int, dict[str, frozenset[str]]]:
     """Map each call `id(call)` to `{unannotated_param: frozenset(attrs required on param in that fn)}`."""
     out: dict[int, dict[str, frozenset[str]]] = {}
-    for fn in ast.walk(tree):
+    for fn in nodes:
         if not isinstance(fn, (ast.FunctionDef, ast.AsyncFunctionDef, ast.Lambda)) or id(fn) in excluded:
             continue
         a = fn.args
@@ -1461,7 +1463,7 @@ def _expr_nodes_shallow(stmt_expr: ast.AST | None, excluded: set[int]) -> list[a
         idx += 1
         if isinstance(cur, (ast.FunctionDef, ast.AsyncFunctionDef, ast.Lambda, ast.ClassDef)):
             continue
-        for ch in ast.iter_child_nodes(cur):
+        for ch in child_nodes(cur):
             if id(ch) not in excluded:
                 out.append(ch)
     return out
@@ -1476,7 +1478,9 @@ def _merge_binding_maps(*maps: dict[str, set[str]]) -> dict[str, set[str]]:
     return merged
 
 
-def _loaded_row_writes(tree: ast.Module, excluded: set[int]) -> tuple[list[tuple[str, int]], list[tuple[str, int]]]:
+def _loaded_row_writes(
+    tree: ast.Module, nodes: Iterable[ast.AST], excluded: set[int]
+) -> tuple[list[tuple[str, int]], list[tuple[str, int]]]:
     """Statement-ordered writes to rows loaded from (or added to) the session, per lexical scope."""
     session_writes: list[tuple[str, int]] = []
     mutations: list[tuple[str, int]] = []
@@ -1573,7 +1577,7 @@ def _loaded_row_writes(tree: ast.Module, excluded: set[int]) -> tuple[list[tuple
                 snap_m = {k: set(v) for k, v in made.items()}
                 bind_expr_to_name(expr.target.id, expr.value, rows, made, snap_r, snap_m)
             return
-        for ch in ast.iter_child_nodes(expr):
+        for ch in child_nodes(expr):
             if isinstance(ch, ast.expr):
                 inspect_expr(ch, rows, made)
 
@@ -2097,7 +2101,7 @@ def _loaded_row_writes(tree: ast.Module, excluded: set[int]) -> tuple[list[tuple
                 rows = _merge_binding_maps(*case_r)
                 made = _merge_binding_maps(*case_m)
             else:
-                for ch in ast.iter_child_nodes(s):
+                for ch in child_nodes(s):
                     if isinstance(ch, ast.expr):
                         inspect_expr(ch, rows, made)
                     elif isinstance(ch, ast.stmt):
@@ -2118,7 +2122,7 @@ def _loaded_row_writes(tree: ast.Module, excluded: set[int]) -> tuple[list[tuple
         return rows, made, True
 
     walk_block(tree.body, {}, {})
-    for n in ast.walk(tree):
+    for n in nodes:
         if isinstance(n, (ast.FunctionDef, ast.AsyncFunctionDef)) and id(n) not in excluded:
             walk_block(n.body, {}, {})
     return session_writes, mutations
@@ -2273,13 +2277,13 @@ def _collect_raw_clocks(tree: ast.Module, excluded: set[int]) -> list[tuple[str,
                         else:
                             factories.pop(tgt.id, None)
                 continue
-            for ch in ast.iter_child_nodes(stmt):
+            for ch in child_nodes(stmt):
                 if isinstance(ch, ast.expr):
                     inspect_expr(ch, classes, modules, factories, deferred_lams)
                 elif isinstance(ch, ast.stmt):
                     walk_stmts([ch], classes, modules, factories, deferred_fns, deferred_lams)
                 else:
-                    for sub in ast.iter_child_nodes(ch):
+                    for sub in child_nodes(ch):
                         if isinstance(sub, ast.expr):
                             inspect_expr(sub, classes, modules, factories, deferred_lams)
                         elif isinstance(sub, ast.stmt):
@@ -2419,7 +2423,7 @@ def _collect_method_self_attrs(member: ast.FunctionDef | ast.AsyncFunctionDef) -
                 for kw in node.keywords:
                     if kw.arg and kw.arg.isidentifier():
                         found.add(kw.arg)
-        for ch in ast.iter_child_nodes(node):
+        for ch in child_nodes(node):
             walk_expr(ch, env, cur_recv, shadowed)
 
     def walk_stmts(
@@ -2531,15 +2535,36 @@ def _collect_method_self_attrs(member: ast.FunctionDef | ast.AsyncFunctionDef) -
     return found
 
 
-def parse_python_module(source: str, rel_path: str, module_name: str) -> ParsedPythonModule | None:
+@dataclass(frozen=True)
+class PythonSyntax:
+    """One parsed file plus the two lists every reader of it needs. Valid while `tree` is alive."""
+
+    tree: ast.Module
+    nodes: list[ast.AST]  # `ast.walk` order
+    excluded: set[int]  # ids of nodes that never run (type-checking blocks, annotations)
+
+
+def read_python_syntax(source: str) -> PythonSyntax | None:
+    """Parse `source`, or return `None` when it is not valid Python."""
     try:
         tree = ast.parse(source)
     except (SyntaxError, ValueError):
         return None
+    nodes = walk_nodes(tree)
+    return PythonSyntax(tree, nodes, _excluded_ids(nodes))
 
-    excluded = _excluded_ids(tree)
+
+def parse_python_module(
+    source: str, rel_path: str, module_name: str, *, syntax: PythonSyntax | None = None
+) -> ParsedPythonModule | None:
+    if syntax is None:
+        syntax = read_python_syntax(source)
+    if syntax is None:
+        return None
+    tree, nodes, excluded = syntax.tree, syntax.nodes, syntax.excluded
+
     docstring_ids: set[int] = set()
-    for n in ast.walk(tree):
+    for n in nodes:
         body = getattr(n, "body", None)
         if isinstance(body, list) and body:
             first = body[0]
@@ -2552,7 +2577,7 @@ def parse_python_module(source: str, rel_path: str, module_name: str) -> ParsedP
     imported_modules: set[str] = set()
     external_roots: set[str] = set()
     imported_names: dict[str, set[str]] = {}
-    for n in ast.walk(tree):
+    for n in nodes:
         if id(n) in excluded:
             continue
         if isinstance(n, ast.ImportFrom) and n.module:
@@ -2573,7 +2598,7 @@ def parse_python_module(source: str, rel_path: str, module_name: str) -> ParsedP
                 if alias.name.split(".", 1)[0] != local_pkg:
                     external_roots.add(alias.asname or alias.name.split(".", 1)[0])
     # All runtime `from ... import` bindings (including `pkg/__init__.py` relative & `from . import x`).
-    bindings = _absolute_import_bindings(tree, module_name, rel_path, excluded)
+    bindings = _absolute_import_bindings(nodes, module_name, rel_path, excluded)
     binding_targets: dict[str, str] = {}
     binding_src_mods: dict[str, str] = {}
     for local_name, target, orig_name, src_mod, level in bindings:
@@ -2602,7 +2627,7 @@ def parse_python_module(source: str, rel_path: str, module_name: str) -> ParsedP
     symbol_calls: set[str] = set()
     method_calls: set[str] = set()
     param_method_calls: set[tuple[str, frozenset[str]]] = set()
-    param_profiles = _injected_param_profiles(tree, excluded)
+    param_profiles = _injected_param_profiles(nodes, excluded)
     write_only: set[int] = set()
 
     node_scopes: dict[int, tuple[str, ...]] = {}
@@ -2618,11 +2643,11 @@ def parse_python_module(source: str, rel_path: str, module_name: str) -> ParsedP
                     decorated_funcs.add(st.name)
                 sc = (st.name,)
                 scope_line_ranges.append((st.lineno, getattr(st, "end_lineno", st.lineno), sc))
-                for ch in ast.walk(st):
+                for ch in walk_nodes(st):
                     node_scopes[id(ch)] = sc
             elif isinstance(st, ast.ClassDef):
                 cls_sc = (st.name,)
-                for ch in ast.walk(st):
+                for ch in walk_nodes(st):
                     node_scopes[id(ch)] = cls_sc
                 for member in st.body:
                     if isinstance(member, (ast.FunctionDef, ast.AsyncFunctionDef)):
@@ -2630,7 +2655,7 @@ def parse_python_module(source: str, rel_path: str, module_name: str) -> ParsedP
                             decorated_funcs.add(member.name)
                         msc = (st.name, member.name) if member.name in ("__init__", "__new__", "__call__") else (member.name,)
                         scope_line_ranges.append((member.lineno, getattr(member, "end_lineno", member.lineno), msc))
-                        for ch in ast.walk(member):
+                        for ch in walk_nodes(member):
                             node_scopes[id(ch)] = msc
             elif isinstance(st, (ast.If, ast.With, ast.AsyncWith, ast.For, ast.AsyncFor, ast.While)):
                 _tag_scope_stmts(st.body)
@@ -2680,7 +2705,7 @@ def parse_python_module(source: str, rel_path: str, module_name: str) -> ParsedP
                     if kw.arg == "prefix" and isinstance(kw.value, ast.Constant) and isinstance(kw.value.value, str):
                         router_prefix = kw.value.value
 
-    for n in ast.walk(tree):
+    for n in nodes:
         if not isinstance(n, ast.Call) or id(n) in excluded:
             continue
         target = n.func
@@ -2787,7 +2812,7 @@ def parse_python_module(source: str, rel_path: str, module_name: str) -> ParsedP
     sql_reads: set[str] = set()
     sql_writes: set[str] = set()
     sql_calls: set[str] = set()
-    for n in ast.walk(tree):
+    for n in nodes:
         if id(n) in excluded:
             continue
         if isinstance(n, ast.Name) and isinstance(n.ctx, ast.Load) and id(n) not in write_only:
@@ -2823,7 +2848,7 @@ def parse_python_module(source: str, rel_path: str, module_name: str) -> ParsedP
 
     if sql_writes:
         has_session_writes = True
-    row_session_writes, row_mutations = _loaded_row_writes(tree, excluded)
+    row_session_writes, row_mutations = _loaded_row_writes(tree, nodes, excluded)
     for model, lineno in row_session_writes:
         sym = resolve_qual(model)
         writes.add(sym)
@@ -3016,7 +3041,7 @@ def parse_python_module(source: str, rel_path: str, module_name: str) -> ParsedP
 
     walk_module_scope(tree.body, top_level=True)
 
-    for n in ast.walk(tree):
+    for n in nodes:
         if isinstance(n, (ast.FunctionDef, ast.AsyncFunctionDef)):
             for dec in n.decorator_list:
                 if isinstance(dec, ast.Call) and isinstance(dec.func, ast.Attribute) and dec.func.attr in _HTTP_DECORATORS:

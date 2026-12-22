@@ -6,6 +6,7 @@ from dataclasses import asdict
 from typing import TYPE_CHECKING
 
 from app.adapters.base import ManipulatorExtractionResult, RawCandidateFinding
+from app.core.scan_memo import scan_memo
 from app.schemas.atlas import AtlasEdge, TruthAtlasReport
 from wythe_plugin_agent_harness.python_inspector import (
     HarnessConfig,
@@ -222,14 +223,22 @@ def _wire_harness_helper_edges(
         )
 
 
+def _inspect_repo(repo_root: Path) -> HarnessInspectionBundle:
+    bundle = inspect_python_files(repo_root)
+    bundle.merge(inspect_ts_files(repo_root))
+    return bundle
+
+
 def _run_harness_analysis(
     repo_root: Path,
     result: ManipulatorExtractionResult,
 ) -> dict[str, object]:
     config = load_harness_config(repo_root)
     before_errors = 0
-    bundle = inspect_python_files(repo_root)
-    bundle.merge(inspect_ts_files(repo_root))
+    # Both hooks share one inspection per scan. Registry reconciliation appends parse errors,
+    # so each hook works on its own copy of the lists.
+    bundle = HarnessInspectionBundle()
+    bundle.merge(scan_memo(("agent-harness", str(repo_root)), lambda: _inspect_repo(repo_root)))
 
     before_count = len(result.findings)
     split_brain_pairs = _evaluate_agent_001(bundle, result)

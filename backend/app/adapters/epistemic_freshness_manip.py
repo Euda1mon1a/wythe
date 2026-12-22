@@ -5,7 +5,6 @@ from __future__ import annotations
 import ast
 import os
 import stat
-from collections import deque
 from dataclasses import dataclass, field
 from pathlib import Path
 
@@ -15,6 +14,7 @@ from app.adapters.ts_workspace import (
     safe_read_repo_text,
     safe_resolve_contained_path,
 )
+from app.core.ast_walk import child_nodes, walk_nodes
 
 _SKIP_DIRS = frozenset(
     {
@@ -43,6 +43,7 @@ _ENVELOPE_MARKER_KEYS = frozenset(
     }
 )
 _OBS_TIME_KEYS = frozenset({"observed_at", "source_observed_at", "updated_at"})
+_FINDING_KEYS = _OBS_TIME_KEYS | {"stale", "valid_until"}
 _ENVELOPE_META_KEYS = frozenset(
     {
         "schema",
@@ -266,14 +267,13 @@ def _call_leaf_name(node: ast.AST) -> str:
     return ""
 
 
-def _walk_own_scope(fn: ast.AST):
-    """Yield descendants of `fn` without crossing into nested function/class definitions."""
-    queue: deque[ast.AST] = deque(ast.iter_child_nodes(fn))
-    while queue:
-        cur = queue.popleft()
-        yield cur
+def _own_scope(fn: ast.AST) -> list[ast.AST]:
+    """Descendants of `fn`, breadth first, without crossing into nested function/class definitions."""
+    nodes = child_nodes(fn)
+    for cur in nodes:  # the loop also visits what it appends
         if not isinstance(cur, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
-            queue.extend(ast.iter_child_nodes(cur))
+            nodes.extend(child_nodes(cur))
+    return nodes
 
 
 def _is_store_receiver(node: ast.AST) -> bool:
@@ -319,8 +319,8 @@ def _is_clock_expr(node: ast.AST, clock_vars: set[str]) -> bool:
     return False
 
 
-def _func_mutates_store(fn: ast.FunctionDef | ast.AsyncFunctionDef) -> bool:
-    for sub in _walk_own_scope(fn):
+def _func_mutates_store(scope: list[ast.AST]) -> bool:
+    for sub in scope:
         if isinstance(sub, ast.Call):
             leaf = _call_leaf_name(sub.func)
             if leaf in _FILE_WRITE_NAMES:
@@ -340,10 +340,10 @@ def _func_mutates_store(fn: ast.FunctionDef | ast.AsyncFunctionDef) -> bool:
     return False
 
 
-def _func_reads_upstream_source(fn: ast.FunctionDef | ast.AsyncFunctionDef) -> bool:
-    if _func_mutates_store(fn):
+def _func_reads_upstream_source(scope: list[ast.AST]) -> bool:
+    if _func_mutates_store(scope):
         return False
-    for sub in _walk_own_scope(fn):
+    for sub in scope:
         if isinstance(sub, ast.Call):
             leaf = _call_leaf_name(sub.func)
             if leaf in _SOURCE_READ_NAMES or leaf.startswith(("_load_", "load_json", "read_json")):
@@ -442,7 +442,7 @@ def _resolve_manip_node_id(rel_file: str, manip: ManipulatorExtractionResult) ->
 
 
 def _apply_local_dict_mutations(
-    fn: ast.FunctionDef | ast.AsyncFunctionDef,
+    scope: list[ast.AST],
     local_dicts: dict[str, tuple[set[str], set[str], bool]],
     helper_shapes: dict[str, tuple[set[str], set[str], bool]],
     passthrough_params: frozenset[str] = frozenset(),
@@ -472,7 +472,7 @@ def _apply_local_dict_mutations(
                 dyn = sub_v[2]
         _merge_into(var_name, paths, nested, dyn)
 
-    for st in _walk_own_scope(fn):
+    for st in scope:
         if isinstance(st, ast.Assign) and len(st.targets) == 1 and isinstance(st.targets[0], ast.Name):
             var_name = st.targets[0].id
             sh = _extract_dict_shape(st.value, local_dicts, helper_shapes, 0, passthrough_params)
@@ -488,7 +488,7 @@ def _apply_local_dict_mutations(
             if local_dict_nodes is not None and isinstance(st.value, ast.Dict):
                 local_dict_nodes[var_name] = st.value
 
-    for st in _walk_own_scope(fn):
+    for st in scope:
         sub_targets: list[tuple[ast.AST, ast.AST | None]] = []
         if isinstance(st, ast.Assign):
             for t in st.targets:
@@ -581,10 +581,10 @@ def _apply_local_dict_mutations(
     return has_dynamic_mut
 
 
-def _collect_module_slice_map(tree: ast.Module) -> dict[str, set[str]]:
+def _collect_module_slice_map(nodes: list[ast.AST]) -> dict[str, set[str]]:
     """Map function names to `slice:<slug>` / `GET /api/v1/slices/<slug>` from slice registries or slice_id branches."""
     fn_to_routes: dict[str, set[str]] = {}
-    for node in ast.walk(tree):
+    for node in nodes:
         target_name = ""
         val: ast.AST | None = None
         if isinstance(node, ast.Assign) and len(node.targets) == 1 and isinstance(node.targets[0], ast.Name):
@@ -712,6 +712,15 @@ def _decorator_route_keys(
     return keys
 
 
+def _mentions_envelope_key(nodes: list[ast.AST]) -> bool:
+    """Every `MANIP-007` finding needs one of these names as a string literal or a keyword."""
+    return any(
+        (isinstance(n, ast.Constant) and isinstance(n.value, str) and n.value in _FINDING_KEYS)
+        or (isinstance(n, ast.keyword) and n.arg in _FINDING_KEYS)
+        for n in nodes
+    )
+
+
 def analyze_python_freshness_and_producers(
     repo_root: Path,
     backend_subdir: str,
@@ -739,9 +748,23 @@ def analyze_python_freshness_and_producers(
                 coverage_notes.append(f"Unreadable or unparseable Python file {rel}: {exc}")
             continue
 
+        nodes = walk_nodes(tree)
+        slice_fn_map = _collect_module_slice_map(nodes)
+        scoped_funcs = [
+            (
+                fn,
+                _decorator_route_keys(fn, router_prefixes)
+                | set(slice_fn_map.get(fn.name, set()))
+                | set(route_line_map.get((rel, fn.lineno), set())),
+            )
+            for fn, router_prefixes in _collect_scope_functions(tree)
+        ]
+        # A function yields a finding or, when it serves a route or slice, a contract.
+        may_find = _mentions_envelope_key(nodes)
+        if not may_find and not any(r_keys for _, r_keys in scoped_funcs):
+            continue
         node_id = _resolve_manip_node_id(rel, manip)
-        slice_fn_map = _collect_module_slice_map(tree)
-        scoped_funcs = _collect_scope_functions(tree)
+        scopes = {id(fn): _own_scope(fn) for fn, _ in scoped_funcs}
 
         # Pass 1: helper dict shapes & envelope helper detection
         helper_shapes: dict[str, tuple[set[str], set[str], bool]] = {}
@@ -751,8 +774,8 @@ def analyze_python_freshness_and_producers(
             local_dicts: dict[str, tuple[set[str], set[str], bool]] = {}
             ret_shapes: list[tuple[set[str], set[str], bool]] = []
             has_unknown_ret = False
-            helper_dyn_mut = _apply_local_dict_mutations(fn, local_dicts, {}, fn_params)
-            for st in _walk_own_scope(fn):
+            helper_dyn_mut = _apply_local_dict_mutations(scopes[id(fn)], local_dicts, {}, fn_params)
+            for st in scopes[id(fn)]:
                 if isinstance(st, ast.Return) and st.value is not None:
                     sh = _extract_dict_shape(st.value, local_dicts, {}, 0, fn_params)
                     if sh is None:
@@ -768,8 +791,11 @@ def analyze_python_freshness_and_producers(
                     envelope_helpers.add(fn.name)
 
         # Pass 2: MANIP-007 freshness checks & route/slice producer contracts
-        for fn, router_prefixes in scoped_funcs:
-            reads_source = _func_reads_upstream_source(fn)
+        for fn, r_keys in scoped_funcs:
+            if not may_find and not r_keys:
+                continue
+            scope = scopes[id(fn)]
+            reads_source = _func_reads_upstream_source(scope)
             clock_vars: set[str] = {
                 arg.arg
                 for arg in (*fn.args.args, *fn.args.kwonlyargs)
@@ -779,7 +805,7 @@ def analyze_python_freshness_and_producers(
             local_dict_nodes: dict[str, ast.Dict] = {}
             emitted_lines: set[tuple[int, str]] = set()
 
-            for st in _walk_own_scope(fn):
+            for st in scope:
                 if (
                     isinstance(st, ast.Assign)
                     and len(st.targets) == 1
@@ -795,10 +821,10 @@ def analyze_python_freshness_and_producers(
                 ):
                     clock_vars.add(st.target.id)
             has_dynamic_mut = _apply_local_dict_mutations(
-                fn, local_dicts, helper_shapes, frozenset(), local_dict_nodes
+                scope, local_dicts, helper_shapes, frozenset(), local_dict_nodes
             )
 
-            for st in _walk_own_scope(fn):
+            for st in scope:
                 if isinstance(st, ast.Dict):
                     str_keys = {
                         k.value: (k, v)
@@ -910,16 +936,11 @@ def analyze_python_freshness_and_producers(
                                     )
 
             # Register static dict contract if this function serves a route or slice
-            r_keys = (
-                _decorator_route_keys(fn, router_prefixes)
-                | set(slice_fn_map.get(fn.name, set()))
-                | set(route_line_map.get((rel, fn.lineno), set()))
-            )
             if not r_keys:
                 continue
             ret_shapes = []
             has_unknown_ret = False
-            for st in _walk_own_scope(fn):
+            for st in scope:
                 if isinstance(st, ast.Return) and st.value is not None:
                     sh = _extract_dict_shape(st.value, local_dicts, helper_shapes, 0)
                     if sh is None:

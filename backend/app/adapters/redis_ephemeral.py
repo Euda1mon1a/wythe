@@ -22,6 +22,7 @@ from app.adapters.base import (
     RawCandidateFinding,
     TruthExtractionResult,
 )
+from app.adapters.repo_walk import walk_pruned
 from app.adapters.ts_workspace import WorkspaceResolver, resolve_string_expr
 from app.schemas.atlas import AtlasEdge, AtlasNode
 
@@ -533,12 +534,12 @@ def augment_redis_ephemeral_lineage(
             seen_notes.add(msg)
             manip.notes.append(msg)
 
-    for src_file in sorted(base_dir.rglob("*")):
-        if not src_file.is_file() or src_file.suffix not in _CODE_SUFFIXES:
-            continue
-        if any(p in _SKIP_PARTS for p in src_file.parts):
+    for src_file in sorted(p for p in walk_pruned(base_dir, _SKIP_PARTS) if p.suffix in _CODE_SUFFIXES):
+        if any(p in _SKIP_PARTS for p in src_file.parts) or not src_file.is_file():
             continue
         rel_repo = src_file.relative_to(repo_root).as_posix()
+        if src_file.suffix not in (".ts", ".js") and rel_repo not in manip_by_file:
+            continue
         try:
             raw = src_file.read_text(encoding="utf-8")
         except (OSError, UnicodeError):
@@ -608,7 +609,8 @@ def augment_redis_ephemeral_lineage(
     for src_file, rel_repo, _mnode, txt in file_entries:
         has_sdk = bool(_REDIS_SDK_RE.search(txt))
         pre_py: _PyRedisCalls | None = None
-        if src_file.suffix == ".py":
+        # The tree only qualifies regex-found calls, so most files never need one.
+        if src_file.suffix == ".py" and _REDIS_CALL_RE.search(txt):
             try:
                 tree = ast.parse(src_file.read_text(encoding="utf-8"))
                 ast_trees[rel_repo] = tree

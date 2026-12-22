@@ -31,6 +31,7 @@ from app.adapters.python_daemon_routes import (
     add_daemon_routes_and_subprocesses,
 )
 from app.adapters.python_policy_consumption import (
+    ModuleFlowMemo,
     analyze_module_policy_table_read,
     classify_table_policy_columns,
     merge_policy_consumptions,
@@ -732,6 +733,7 @@ class PythonServicesAdapter:
             mnode = mnode_by_id.get(src_nid)
             subst_consts_in_mod: dict[str, list[str]] = {}
             fb_consts_in_mod: dict[str, list[str]] = {}
+            flow_memo: ModuleFlowMemo = {}
             for tid, sc_set in sorted(read_scopes_by_tid.items()):
                 tnode_ref = tnode_by_id.get(tid)
                 edge_pfc: PolicyFieldConsumption | None = None
@@ -753,6 +755,7 @@ class PythonServicesAdapter:
                         model_symbols=set(),
                         sql_table_names=read_sql_refs_by_tid.get(tid, set()),
                         declared_policy_consts=[c for c, _, _ in parsed.policy_literals],
+                        memo=flow_memo,
                     )
                     summarized = summarize_edge_policy_consumption(
                         tnode_ref.label, tnode_ref.policy_columns, sa_list

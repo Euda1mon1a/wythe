@@ -17,6 +17,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
+from app.adapters.repo_walk import walk_pruned
 from app.adapters.ts_execution import dynamic_imports, module_execution
 
 GRAPH_SUFFIXES = (".ts", ".tsx", ".js", ".jsx", ".mjs")
@@ -314,8 +315,9 @@ def make_resolver(
 def collect_graph_files(fe_dir: Path) -> list[Path]:
     """All runtime JS/TS modules under the frontend dir, excluding tests, stories and build output."""
     found: list[Path] = []
-    for fpath in sorted(fe_dir.rglob("*")):
-        if fpath.suffix not in GRAPH_SUFFIXES or not fpath.is_file():
+    walked = walk_pruned(fe_dir, {*_SKIP_DIRS, "__tests__"})
+    for fpath in sorted(p for p in walked if p.suffix in GRAPH_SUFFIXES):
+        if not fpath.is_file():
             continue
         rel_parts = fpath.relative_to(fe_dir).parts
         if any(p in _SKIP_DIRS for p in rel_parts) or "__tests__" in rel_parts:

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import errno
 import json
 import os
 import re
@@ -31,8 +32,20 @@ def _canonicalize_macos_system_prefix(path: Path) -> Path:
     return path
 
 
-def safe_resolve_contained_path(candidate: Path, repo_root: Path) -> Path | None:
-    """Resolve `candidate` strictly within `repo_root`, rejecting traversal and symlinks."""
+def _is_symlink(path: str) -> bool:
+    """`Path.is_symlink` for a string: a missing path is not a link, other errors propagate."""
+    try:
+        return stat.S_ISLNK(os.lstat(path).st_mode)
+    except OSError as exc:
+        if exc.errno in (errno.ENOENT, errno.ENOTDIR, errno.EBADF, errno.ELOOP):
+            return False
+        raise
+    except ValueError:
+        return False
+
+
+def _contained_parts(candidate: Path, repo_root: Path) -> tuple[Path, list[str]] | None:
+    """Resolved root and the link-free component names of `candidate` below it, or `None`."""
     cand_raw = str(candidate)
     root_raw = str(repo_root)
     if "\x00" in cand_raw or "\x00" in root_raw:
@@ -68,19 +81,26 @@ def safe_resolve_contained_path(candidate: Path, repo_root: Path) -> Path | None
                 return None
             dir_stack.pop()
             continue
-        cur = repo_res.joinpath(*dir_stack, part)
+        dir_stack.append(part)
         try:
-            if cur.is_symlink():
+            if _is_symlink(os.path.join(repo_res, *dir_stack)):
                 return None
         except OSError:
             return None
-        dir_stack.append(part)
+    return repo_res, dir_stack
 
-    try:
-        final = repo_res.joinpath(*dir_stack).resolve()
-    except OSError:
+
+def safe_resolve_contained_path(candidate: Path, repo_root: Path) -> Path | None:
+    """Resolve `candidate` strictly within `repo_root`, rejecting traversal and symlinks.
+
+    The root is resolved and every component below it was just seen not to be a link, so the
+    joined path is already the resolved one.
+    """
+    contained = _contained_parts(candidate, repo_root)
+    if contained is None:
         return None
-    return final if final.is_relative_to(repo_res) else None
+    repo_res, parts = contained
+    return repo_res.joinpath(*parts)
 
 
 def safe_read_repo_bytes(
@@ -90,14 +110,11 @@ def safe_read_repo_bytes(
     max_bytes: int = MAX_FRONTEND_FILE_BYTES,
 ) -> bytes:
     """Read regular file bytes strictly contained in `repo_root` with O_NOFOLLOW|O_NONBLOCK and size cap."""
-    safe_path = safe_resolve_contained_path(path, repo_root)
-    if safe_path is None:
+    contained = _contained_parts(path, repo_root)
+    if contained is None:
         raise OSError(f"Refusing out-of-repo or symlink path: {path}")
-    try:
-        repo_res = repo_root.resolve()
-        rel_parts = [p for p in safe_path.relative_to(repo_res).parts if p not in ("", ".")]
-    except (OSError, ValueError) as exc:
-        raise OSError(f"Invalid contained path: {path}") from exc
+    repo_res, rel_parts = contained
+    safe_path = repo_res.joinpath(*rel_parts)
     if not rel_parts:
         raise IsADirectoryError(f"Path resolves to repository root directory: {path}")
 
