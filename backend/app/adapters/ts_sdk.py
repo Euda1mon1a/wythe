@@ -7,7 +7,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from urllib.parse import urlparse
 
-from app.adapters.treesitter_engine import _get_parser, has_treesitter
+from app.adapters.treesitter_engine import _get_parser, has_treesitter, parse_ts_source
 from app.adapters.ts_workspace import (
     TS_SOURCE_EXTS,
     WorkspaceResolver,
@@ -337,7 +337,7 @@ def extract_oazapfts_endpoints(source: str, source_file: Path) -> dict[str, SdkE
         parser = _get_parser("tsx" if source_file.suffix in (".tsx", ".jsx") else "ts")
         if parser is not None:
             raw = source.encode("utf-8")
-            tree = parser.parse(raw)
+            tree = parse_ts_source(parser, raw)
             for ch in tree.root_node.children:
                 if ch.type != "export_statement":
                     continue

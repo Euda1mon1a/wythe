@@ -10,7 +10,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
-from app.adapters.treesitter_engine import _get_parser, has_treesitter
+from app.adapters.treesitter_engine import _get_parser, has_treesitter, parse_ts_source
 
 MAX_FRONTEND_FILE_BYTES = 4 * 1024 * 1024
 
@@ -664,7 +664,7 @@ def extract_ts_import_bindings(source: str, *, is_tsx: bool = False) -> list[TsI
         parser = _get_parser("tsx" if is_tsx else "ts")
         if parser is not None:
             raw = source.encode("utf-8")
-            tree = parser.parse(raw)
+            tree = parse_ts_source(parser, raw)
             out: list[TsImportBinding] = []
             for ch in tree.root_node.children:
                 if ch.type != "import_statement":
@@ -747,7 +747,7 @@ def _extract_local_string_defs(text: str, is_tsx: bool = False) -> tuple[dict[st
         parser = _get_parser("tsx" if is_tsx else "ts")
         if parser is not None:
             raw = text.encode("utf-8")
-            tree = parser.parse(raw)
+            tree = parse_ts_source(parser, raw)
             stack = [tree.root_node]
             while stack:
                 node = stack.pop()
@@ -961,7 +961,7 @@ def executable_ts_text(source: str, *, is_tsx: bool = False) -> tuple[str, dict[
         parser = _get_parser("tsx" if is_tsx else "ts")
         if parser is not None:
             raw = source.encode("utf-8")
-            tree = parser.parse(raw)
+            tree = parse_ts_source(parser, raw)
             buf = bytearray(raw)
             skip_types = frozenset({
                 "import_statement",
@@ -1092,7 +1092,7 @@ def extract_ts_dynamic_imports(exec_text: str, *, is_tsx: bool = False) -> list[
         parser = _get_parser("tsx" if is_tsx else "ts")
         if parser is not None:
             raw = exec_text.encode("utf-8")
-            tree = parser.parse(raw)
+            tree = parse_ts_source(parser, raw)
             sites: list[TsDynamicImportSite] = []
 
             def _char_idx(byte_pos: int) -> int:

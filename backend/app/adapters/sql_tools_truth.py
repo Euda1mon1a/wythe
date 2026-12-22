@@ -14,7 +14,7 @@ from app.adapters.kysely_schema import (
     _qualify_table_key,
     detect_kysely_camel_case_plugin,
 )
-from app.adapters.treesitter_engine import _get_parser, has_treesitter
+from app.adapters.treesitter_engine import _get_parser, has_treesitter, parse_ts_source
 from app.adapters.ts_workspace import WorkspaceResolver, resolve_string_expr
 from app.schemas.atlas import AtlasNode
 
@@ -395,7 +395,8 @@ class SqlToolsSchemaAdapter:
                 continue
             if parser is not None:
                 raw = text.encode("utf-8")
-                extracted, unres = _parse_table_file_cst(raw, parser.parse(raw).root_node, tfile, rel_file, resolver, notes)
+                root_node = parse_ts_source(parser, raw).root_node
+                extracted, unres = _parse_table_file_cst(raw, root_node, tfile, rel_file, resolver, notes)
             else:
                 extracted, unres = _parse_table_file_fallback(text, tfile, rel_file, resolver, notes)
             if unres:
