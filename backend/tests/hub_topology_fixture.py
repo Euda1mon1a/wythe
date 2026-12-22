@@ -187,12 +187,25 @@ export default function ClaimsPage() {
 }
 
 
-def write_hub_fixture(repo_dir: Path, *, manifest: str | None = None) -> Path:
-    """Write the fixture repository (optionally with `.wythe/hubs.yaml`) and commit it."""
+_BACKEND: dict[str, str] = {
+    "models.py": _BACKEND_MODELS,
+    "claims_routes.py": _BACKEND_CLAIMS,
+    "shift_routes.py": _BACKEND_SHIFTS,
+}
+
+
+def write_hub_fixture(
+    repo_dir: Path, *, manifest: str | None = None, backend: dict[str, str] | None = None
+) -> Path:
+    """Write the fixture repository (optionally with `.wythe/hubs.yaml`) and commit it.
+
+    `backend` replaces the modules under `backend/app/`; the frontend stays the same.
+    """
     (repo_dir / "backend" / "app").mkdir(parents=True, exist_ok=True)
-    (repo_dir / "backend" / "app" / "models.py").write_text(_BACKEND_MODELS, encoding="utf-8")
-    (repo_dir / "backend" / "app" / "claims_routes.py").write_text(_BACKEND_CLAIMS, encoding="utf-8")
-    (repo_dir / "backend" / "app" / "shift_routes.py").write_text(_BACKEND_SHIFTS, encoding="utf-8")
+    for name, text in (backend or _BACKEND).items():
+        module = repo_dir / "backend" / "app" / name
+        module.parent.mkdir(parents=True, exist_ok=True)
+        module.write_text(text, encoding="utf-8")
     for rel, text in _FRONTEND.items():
         path = repo_dir / "frontend" / rel
         path.parent.mkdir(parents=True, exist_ok=True)

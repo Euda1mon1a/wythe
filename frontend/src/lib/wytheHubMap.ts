@@ -69,6 +69,8 @@ export interface DoorRow {
   manipulator_node_ids: string[];
   read_table_ids: string[];
   write_table_ids: string[];
+  /** `module`: some tables are known only for the whole module, not for this endpoint's handler. */
+  attribution_scope: 'handler' | 'module';
 }
 
 export interface TableRow {
@@ -77,6 +79,7 @@ export interface TableRow {
   status: string;
   read_by_door_ids: string[];
   written_by_door_ids: string[];
+  module_scope_door_ids: string[];
 }
 
 export interface HubTopology {
@@ -143,10 +146,16 @@ export function parseHubTopology(raw: unknown): { topology: HubTopology | null; 
       access: d.access === 'write' ? 'write' : 'read', verified: d.verified === true,
       route_node_ids: strList(d.route_node_ids), manipulator_node_ids: strList(d.manipulator_node_ids),
       read_table_ids: strList(d.read_table_ids), write_table_ids: strList(d.write_table_ids),
+      // Plugin payloads without the field attributed every table to the whole route module.
+      attribution_scope:
+        d.attribution_scope === 'handler' || !(strList(d.read_table_ids).length + strList(d.write_table_ids).length)
+          ? 'handler'
+          : 'module',
     }));
   const tables: TableRow[] = objList(raw.tables).map((t) => ({
     id: str(t.id), label: str(t.label, str(t.id)), status: str(t.status, 'clean'),
     read_by_door_ids: strList(t.read_by_door_ids), written_by_door_ids: strList(t.written_by_door_ids),
+    module_scope_door_ids: strList(t.module_scope_door_ids),
   }));
   return {
     topology: {
