@@ -121,9 +121,27 @@ payload notes that peeks and handoffs were not classified.
 
 ## Precision and limits
 
-- **Tables are attributed per Tier 2 route module.** This is the granularity Wythe resolves. A
-  door in a module that touches several tables lists all of them; separate route modules give
-  sharper lineage.
+- **Tables are attributed per route handler.** The plugin follows the symbol links Wythe records
+  (handler, helper function, table), so handlers that share a file keep their own tables, and a
+  helper that two handlers call counts for both. Each door carries an `attribution_scope`:
+  - `handler`: every listed table is linked to that endpoint's handler.
+  - `module`: some listed tables are known only for the route module, or a helper module, as a
+    whole. `module_read_table_ids` and `module_write_table_ids` name them; the rest are still
+    handler-linked. Typical causes are SQL in a module-level constant, a dependency or background
+    task passed by reference, an import with no recorded call, and backends for which Wythe
+    records no symbol links (all adapters except the Python FastAPI and service ones).
+
+  An endpoint with no linked table lists every table its route module reaches, at `module` scope.
+  That includes endpoints that use no table, such as a health check beside other handlers: the
+  scan cannot tell them from a handler whose data access it could not follow. For the same reason,
+  a function that nothing is seen to call (dead code, or passed by reference) adds its tables at
+  `module` scope to every endpoint whose code imports its module. Once an endpoint has a linked
+  table, tables that are linked only to other callers are left out. Links are matched by function
+  name: endpoints served by one function share its tables, and so do same-named methods in one
+  module. The module-level walk stops after 25 helper modules, so on a large backend a `module`
+  list can be incomplete.
+- **Reads win on read doors.** A read door lists the tables its handler reads. Tables it only
+  writes are listed only when it reads none.
 - **Borrowed doors.** A hub that imports another hub's API client or hook module (even only for
   a URL builder) reaches that module's doors. These are listed separately as `borrowed_doors`,
   with the module they came through.

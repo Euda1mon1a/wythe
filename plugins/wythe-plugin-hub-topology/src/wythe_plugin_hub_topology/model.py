@@ -13,6 +13,9 @@ MANIFEST_REL_PATH = ".wythe/hubs.yaml"
 SurfaceKind = Literal["embeds_view", "opens_peek", "hands_off_to"]
 PeekStyle = Literal["center_peek", "side_peek"]
 EvidenceStrength = Literal["ast_exact", "structural_match", "heuristic"]
+# `handler`: every listed table is linked to the endpoint's own handler. `module`: at least one
+# is known only for the route module (or a helper module) as a whole.
+AttributionScope = Literal["handler", "module"]
 HubOrigin = Literal[
     "manifest",
     "next_app_router",

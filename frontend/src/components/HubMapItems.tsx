@@ -125,6 +125,7 @@ export function DoorItemBody({ door, borrowed }: { door: DoorRow; borrowed: bool
         <strong className="text-slate-100">{door.method}</strong>
         {!door.verified && <Badge tone="muted">declared</Badge>}
         {borrowed && <Badge tone="muted">borrowed</Badge>}
+        {door.attribution_scope === 'module' && <Badge tone="warn">module scope</Badge>}
       </span>
       <span className="break-all text-slate-200">{door.path}</span>
     </span>
@@ -135,6 +136,7 @@ export function TableItemBody({ table, lineage }: { table: TableRow; lineage: Hu
   const scope = (ids: string[]) => (lineage ? ids.filter((d) => lineage.doorIds.has(d)) : ids);
   const reads = scope(table.read_by_door_ids).length;
   const writes = scope(table.written_by_door_ids).length;
+  const moduleOnly = scope(table.module_scope_door_ids).length;
   return (
     <span className="flex flex-col gap-1">
       <span className="flex items-center gap-1.5 text-slate-100">
@@ -144,6 +146,7 @@ export function TableItemBody({ table, lineage }: { table: TableRow; lineage: Hu
       <span className="flex flex-wrap gap-1">
         {reads > 0 && <Badge tone="read">read by {reads}</Badge>}
         {writes > 0 && <Badge tone="write">written by {writes}</Badge>}
+        {moduleOnly > 0 && <Badge tone="warn">{moduleOnly} at module scope</Badge>}
         {table.status !== 'clean' && <Badge tone="warn">{table.status.replace(/_/g, ' ')}</Badge>}
       </span>
     </span>
