@@ -376,7 +376,7 @@ class PythonDjangoAdapter:
                             )
                         )
 
-            for imp_mod in pm.imported_modules:  # type: ignore[attr-defined]
+            for imp_mod in sorted(pm.imported_modules):  # type: ignore[attr-defined]
                 if imp_mod in nodes_by_mod and imp_mod != mod_name:
                     add_edge(node.id, nodes_by_mod[imp_mod].id, "calls_helper", node.source_file, f"Calls `{imp_mod}`.")
 
