@@ -47,6 +47,7 @@ from app.core.clock import utc_now, utc_today, valid_until_from
 from app.core.policy_context import policy_tokens_scope
 from app.core.safe_git import SafeGitError, run_safe_git
 from app.core.scan_memo import scan_memo_scope
+from app.core.scan_progress import announce_scan_phase
 from app.models import PolicyVocabulary, ScanSnapshot, StackProfile, TargetProject
 from app.schemas.atlas import (
     AtlasEdge,
@@ -807,6 +808,7 @@ def run_target_scan(
     """
     from app.services import investigation_service as _inv_svc
 
+    announce_scan_phase("loading plugins")
     pre_scan_state = _inv_svc.capture_scan_input_state(session, target)
     profile_slug = (
         "fastapi-sqlalchemy-nextjs"
@@ -991,8 +993,11 @@ def run_target_scan(
         scan_notes = list(cached.notes)
     else:
         with policy_tokens_scope(enabled_tokens):
+            announce_scan_phase("reading the data tier")
             truth_res = t_adapter.extract(repo_root, target.backend_subdir, pg_dsn=pg_dsn)
+            announce_scan_phase("reading the backend")
             manip_res = m_adapter.extract(repo_root, target.backend_subdir, truth_res)
+            announce_scan_phase("running backend plugins")
             manipulator_executed = run_manipulator_plugins(
                 repo_root,
                 target.backend_subdir,
@@ -1003,8 +1008,10 @@ def run_target_scan(
                 strict_plugins=strict_artifact_plugins,
             )
             _reconcile_post_plugin_node_states(manip_res)
+            announce_scan_phase("reading the frontend")
             disp_res = d_adapter.extract(repo_root, target.frontend_subdir)
 
+        announce_scan_phase("linking the tiers")
         obs_source = augment_redis_ephemeral_lineage(
             repo_root,
             target.backend_subdir,
@@ -1028,6 +1035,7 @@ def run_target_scan(
         epistemic_cov: list[bool] = []
         if "coverage_out" in epistemic_params:
             epistemic_kwargs["coverage_out"] = epistemic_cov
+        announce_scan_phase("checking the evidence")
         confab_findings, confab_notes = evaluate_epistemic_confabulation(
             repo_root,
             target.backend_subdir,
@@ -1139,6 +1147,7 @@ def run_target_scan(
         git_present=has_git,
     )
 
+    announce_scan_phase("applying the gate")
     findings, gate = evaluate_findings_and_gate(
         session,
         raw_findings,
@@ -1222,6 +1231,7 @@ def run_target_scan(
         if s.kind == "stratum_inspector" or s.stratum_expand_hook is not None
     ]
 
+    announce_scan_phase("running report plugins")
     zoom1_post_exec = run_post_scan_plugins(
         repo_root,
         report,
@@ -1284,6 +1294,7 @@ def run_target_scan(
         report.findings = findings
         report.gate = gate
 
+    announce_scan_phase("adding plugin badges")
     badge_executed = attach_zoom1_stratum_badges(
         repo_root,
         report,

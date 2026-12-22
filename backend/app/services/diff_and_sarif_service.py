@@ -15,6 +15,7 @@ from sqlalchemy.orm import Session
 
 from app import __version__
 from app.core.safe_git import SafeGitError, run_safe_git
+from app.core.scan_progress import announce_scan_phase
 from app.models import ScanSnapshot, TargetProject
 from app.schemas.atlas import (
     BoundaryFinding,
@@ -238,6 +239,7 @@ def run_target_diff(
     base_report = None
     notes: list[str] = []
     if changes.before or changes.after:
+        announce_scan_phase("scanning the base revision")
         try:
             with tempfile.TemporaryDirectory(prefix="wythe-base-") as directory:
                 base_root = Path(directory)
@@ -261,6 +263,7 @@ def run_target_diff(
                 ).model_copy(update={"source_commit": changes.base_commit})
         except Exception as exc:  # noqa: BLE001 - incomplete evidence must never become PASS
             notes.append(f"Base graph could not be recovered: {exc}")
+    announce_scan_phase("comparing with the base revision")
     return compute_diff_and_blast_radius(
         root, report, base_ref, base_report=base_report, changes=changes, analysis_notes=notes,
     )

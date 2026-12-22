@@ -2005,13 +2005,8 @@ def _extract_cst_fetch_method_safe(raw: bytes, opts_node: Any) -> str:
     return verb
 
 
-def _cst_dynamic_method_lines(source: str, *, is_tsx: bool = True) -> set[int]:
+def _cst_dynamic_method_lines(raw: bytes, tree: Any) -> set[int]:
     """Return 1-based line numbers where CST sees a dynamic `method` expression on a fetch/axios call."""
-    parser = _get_parser("tsx" if is_tsx else "ts")
-    if parser is None:
-        return set()
-    raw = source.encode("utf-8")
-    tree = parser.parse(raw)
     dyn_lines: set[int] = set()
 
     stack: list[tuple[Any, int]] = [(tree.root_node, 0)]
@@ -2058,19 +2053,14 @@ def _cst_dynamic_method_lines(source: str, *, is_tsx: bool = True) -> set[int]:
 
 
 def _extract_ts_http_calls_cst_mounts(
-    source: str,
+    raw: bytes,
+    tree: Any,
     *,
-    is_tsx: bool = True,
     url_consts: dict[str, str] | None = None,
     mount_prefixes: tuple[str, ...] = (),
     html_api_base: str | None = None,
 ) -> list[tuple[str, str, int]]:
     """Enhanced CST HTTP/EventSource extractor supporting mount-fallback exprs & companion HTML bases."""
-    parser = _get_parser("tsx" if is_tsx else "ts")
-    if parser is None:
-        return []
-    raw = source.encode("utf-8")
-    tree = parser.parse(raw)
     found: list[tuple[str, str, int]] = []
     init_consts = dict(url_consts or {})
     init_blocked = frozenset(_collect_cst_imported_idents(raw, tree.root_node) - set(init_consts))
@@ -2257,14 +2247,16 @@ def _extract_ts_http_calls(
     )
     cst_calls = extract_ts_http_calls_cst(txt, is_tsx=True, url_consts=seed_consts)
     if cst_calls is not None:
+        raw = txt.encode("utf-8")
+        tree = _get_parser("tsx").parse(raw)
         mount_calls = _extract_ts_http_calls_cst_mounts(
-            txt,
-            is_tsx=True,
+            raw,
+            tree,
             url_consts=seed_consts,
             mount_prefixes=mount_prefixes,
             html_api_base=html_api_base,
         )
-        dyn_lines = _cst_dynamic_method_lines(txt, is_tsx=True)
+        dyn_lines = _cst_dynamic_method_lines(raw, tree)
         dyn_urls_at_line = {(du, dln) for dv, du, dln in mount_calls if dv == "DYNAMIC"}
         static_mount_calls = {(mv, mu, mln) for mv, mu, mln in mount_calls if mv != "DYNAMIC"}
         dyn_lines_with_urls = {dln for _du, dln in dyn_urls_at_line}

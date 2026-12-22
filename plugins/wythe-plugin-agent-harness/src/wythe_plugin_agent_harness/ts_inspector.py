@@ -34,11 +34,20 @@ if TYPE_CHECKING:
 _TS_DISCOVERY_NAMES = DISCOVERY_IDENTIFIERS | frozenset(
     {"searchTools", "discoverCapabilities", "discoverTools"}
 )
+_TS_DISCOVERY_RE = re.compile(
+    rf"\b(?:{'|'.join(re.escape(nm) for nm in sorted(_TS_DISCOVERY_NAMES))})\b"
+)
 _TS_SLICE_TOKENS = ("--slice", "slice_mode", "sliceMode", "toolSlice", "tool_slice")
 _TS_VOLATILE_RE = re.compile(
     r"\b(?:new\s+Date\s*\(|Date\.now\s*\(|\.toISOString\s*\(|\.toLocaleString\s*\("
     r"|crypto\.randomUUID\s*\(|Math\.random\s*\()"
 )
+# A string (closed or running to the end of the text) or a comment, whichever starts first.
+_TS_STRING_OR_COMMENT_RE = re.compile(
+    r"""'(?:[^'\\]|\\[\s\S])*+(?:'|\\?\Z)|"(?:[^"\\]|\\[\s\S])*+(?:"|\\?\Z)"""
+    r"""|`(?:[^`\\]|\\[\s\S])*+(?:`|\\?\Z)|//[^\n]*+|/\*[\s\S]*?(?:\*/|\Z)"""
+)
+_NON_NEWLINE_RE = re.compile(r"[^\n]")
 _TS_TEMPLATE_EXPR_RE = re.compile(r"\$\{([^}]{1,200})\}")
 _TS_FN_DECL_RE = re.compile(
     r"(?:export\s+)?(?:async\s+)?function\s+(?P<fn>[A-Za-z_$][\w$]*)\s*(?:<[^>]{0,120}>)?\s*\([^()\n]{0,400}\)\s*(?::\s*[^{=;\n]{0,200})?\{"
@@ -70,47 +79,14 @@ _TS_RAW_FETCH_RE = re.compile(
 )
 
 
+def _blank_comment(match: re.Match[str]) -> str:
+    text = match.group()
+    return _NON_NEWLINE_RE.sub(" ", text) if text[0] == "/" else text
+
+
 def blank_ts_comments(source: str) -> str:
     """Replace `//` and `/* ... */` comments with spaces while preserving strings and `\n`."""
-    out = list(source)
-    i = 0
-    n = len(source)
-    while i < n:
-        ch = source[i]
-        nxt = source[i + 1] if i + 1 < n else ""
-        if ch in ("'", '"', "`"):
-            quote = ch
-            i += 1
-            while i < n:
-                if source[i] == "\\":
-                    i += 2
-                    continue
-                if source[i] == quote:
-                    i += 1
-                    break
-                i += 1
-            continue
-        if ch == "/" and nxt == "/":
-            while i < n and source[i] != "\n":
-                out[i] = " "
-                i += 1
-            continue
-        if ch == "/" and nxt == "*":
-            out[i] = " "
-            out[i + 1] = " "
-            i += 2
-            while i < n:
-                if source[i] == "*" and i + 1 < n and source[i + 1] == "/":
-                    out[i] = " "
-                    out[i + 1] = " "
-                    i += 2
-                    break
-                if source[i] != "\n":
-                    out[i] = " "
-                i += 1
-            continue
-        i += 1
-    return "".join(out)
+    return _TS_STRING_OR_COMMENT_RE.sub(_blank_comment, source)
 
 
 def _line_at(text: str, offset: int) -> int:
@@ -460,9 +436,7 @@ def inspect_ts_source(rel_path: str, source_text: str) -> HarnessInspectionBundl
                 )
             )
 
-    has_discovery = any(
-        re.search(rf"\b{re.escape(nm)}\b", cleaned) for nm in _TS_DISCOVERY_NAMES
-    )
+    has_discovery = _TS_DISCOVERY_RE.search(cleaned) is not None
     has_slice = any(tok in cleaned for tok in _TS_SLICE_TOKENS)
 
     manifests, tool_consts = _extract_ts_tool_manifests(
@@ -498,13 +472,15 @@ def inspect_ts_source(rel_path: str, source_text: str) -> HarnessInspectionBundl
         (fn_n, fn_ln, cleaned[s:e], s) for fn_n, fn_ln, s, e in fn_spans
     ]
     # Build masked top-level text so module-level statements outside functions are scanned once
-    top_chars = list(cleaned)
+    # (`fn_spans` are disjoint and ascending).
+    top_parts: list[str] = []
+    cursor = 0
     for _, _, s, e in fn_spans:
-        for idx in range(s, min(e, len(top_chars))):
-            if top_chars[idx] != "\n":
-                top_chars[idx] = " "
+        top_parts += (cleaned[cursor:s], _NON_NEWLINE_RE.sub(" ", cleaned[s:e]))
+        cursor = e
+    top_parts.append(cleaned[cursor:])
     _ = _in_named_fn
-    scopes_to_scan.insert(0, ("*", 1, "".join(top_chars), 0))
+    scopes_to_scan.insert(0, ("*", 1, "".join(top_parts), 0))
 
     file_has_llm_ctx = bool(bundle.manifests or _TS_LLM_CONTEXT_RE.search(cleaned))
 

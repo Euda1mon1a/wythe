@@ -12,8 +12,9 @@ import re
 import shlex
 import stat
 import sys
+import time
 import urllib.parse
-from collections.abc import Iterator, Sequence
+from collections.abc import Callable, Iterator, Sequence
 from pathlib import Path
 
 import httpx
@@ -34,6 +35,7 @@ from app.adapters.plugin_registry import (
     stratum_artifacts_scope,
 )
 from app.core.config import load_settings
+from app.core.scan_progress import announce_scan_phase, scan_phase_listener
 from app.db.session import get_session_factory
 from app.main import create_app, initialize_database
 from app.models import TargetProject
@@ -336,6 +338,7 @@ def _resolve_cli_target(
             f"Target '{target_or_path}' is neither a registered slug nor a directory"
         )
 
+    announce_scan_phase("detecting the stack")
     detected = detect_repository_stack(
         session,
         str(candidate),
@@ -648,9 +651,25 @@ def _artifact_scope_from_args(args: argparse.Namespace):
     )
 
 
+def _phase_printer(cmd: str) -> Callable[[str], None] | None:
+    """Print each phase of a `scan`, `gate`, or `diff` run to stderr as it starts."""
+    if cmd not in ("scan", "gate", "diff"):
+        return None
+    started = time.monotonic()
+
+    def _print_phase(phase: str) -> None:
+        # `print(file=None)` would write to stdout, which may carry a report.
+        if sys.stderr is not None:
+            with contextlib.suppress(OSError, ValueError):
+                elapsed = time.monotonic() - started
+                print(f"wythe {cmd}: [{elapsed:6.1f}s] {phase}", file=sys.stderr, flush=True)
+
+    return _print_phase
+
+
 @contextlib.contextmanager
 def _infrequent_gc() -> Iterator[None]:
-    """Collect cyclic garbage every 100,000 net allocations instead of every 700.
+    """Collect cyclic garbage every 100,000 net allocations, not every few hundred.
 
     A scan builds tens of millions of short-lived syntax nodes. At the default threshold most
     trees survive two collections, move to the oldest generation, and are rescanned there. A CLI
@@ -1539,7 +1558,12 @@ def _main(argv: list[str] | None = None) -> int:
         factory = get_session_factory()
         allow_local = bool(getattr(args, "allow_local_plugins", False))
         local_mods = getattr(args, "local_plugins", None)
-        with factory() as session, _artifact_scope_from_args(args), _infrequent_gc():
+        with (
+            factory() as session,
+            _artifact_scope_from_args(args),
+            _infrequent_gc(),
+            scan_phase_listener(_phase_printer(args.cmd)),
+        ):
             _validate_active_cli_artifact_plugins(
                 allow_local_plugins=allow_local,
                 local_plugin_modules=local_mods,

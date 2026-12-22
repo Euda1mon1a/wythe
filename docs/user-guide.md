@@ -205,6 +205,8 @@ wythe security ownership /path/to/repo \
   --record record --principal user.id --json ownership-evidence.json
 ```
 
+**Progress lines:** `wythe scan`, `gate`, and `diff` print each phase to stderr as it starts, with the seconds since the run began (`wythe scan: [  12.3s] reading the frontend`). Stdout and report files do not change, so scripts can discard the lines with `2>/dev/null`. Warnings and errors also go to stderr.
+
 **Diff & deletion semantics:** `wythe diff` traverses the `--base` commit and current tree separately in an isolated temporary directory without executing target code. Removed nodes retain their base-commit callers and dependencies, renames include both paths, and an unavailable/un-reconstructable base exits `2` (`INCOMPLETE`). New findings are a multiset difference: a finding is new only when the current tree has more copies of it than the base (same rule, node, target node, file and title). Moved code does not re-report old findings, and a caller broken by a deletion is reported even though its file did not change. A `PASS` never certifies safe code deletion.
 
 ---

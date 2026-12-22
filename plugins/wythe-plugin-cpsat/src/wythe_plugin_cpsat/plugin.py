@@ -8,6 +8,7 @@ from typing import Any, ClassVar, Literal
 
 from app.adapters.base import ManipulatorExtractionResult, RawCandidateFinding
 from app.schemas.atlas import (
+    AtlasNode,
     StratumExpansionResult,
     StratumMicroEdge,
     StratumMicroNode,
@@ -255,21 +256,29 @@ def _collect_static_cpsat_findings(
     return findings, notes
 
 
+def _helper_targets(report: TruthAtlasReport) -> dict[str, list[str]]:
+    """Map each node ID to the targets of its `calls_helper` edges, in report order."""
+    targets: dict[str, list[str]] = {}
+    for edge in report.edges:
+        if edge.kind == "calls_helper":
+            targets.setdefault(edge.source_id, []).append(edge.target_id)
+    return targets
+
+
 def _active_modules_for_node(
     node_id: str,
-    report: TruthAtlasReport,
+    node_by_id: dict[str, AtlasNode],
+    helper_targets: dict[str, list[str]],
     extraction: CpSatRepoExtraction,
 ) -> list[CpSatModuleModel]:
-    node_by_id = {n.id: n for n in report.nodes}
     parent = node_by_id.get(node_id)
     if parent is None:
         return []
     files: list[str] = [parent.source_file]
-    for edge in report.edges:
-        if edge.source_id == node_id and edge.kind == "calls_helper":
-            tgt = node_by_id.get(edge.target_id)
-            if tgt is not None and tgt.source_file not in files:
-                files.append(tgt.source_file)
+    for target_id in helper_targets.get(node_id, ()):
+        tgt = node_by_id.get(target_id)
+        if tgt is not None and tgt.source_file not in files:
+            files.append(tgt.source_file)
     return [
         extraction.modules[sf]
         for sf in files
@@ -313,7 +322,9 @@ def _expand_cpsat_zoom2(
     report: TruthAtlasReport,
     extraction: CpSatRepoExtraction,
 ) -> StratumExpansionResult:
-    mods = _active_modules_for_node(node_id, report, extraction)
+    mods = _active_modules_for_node(
+        node_id, {n.id: n for n in report.nodes}, _helper_targets(report), extraction
+    )
     if not mods:
         return StratumExpansionResult()
 
@@ -650,10 +661,12 @@ class CpSatLineagePlugin:
             return {}
 
         badges_by_nid: dict[str, list[StratumSummaryBadge]] = {}
+        node_by_id = {n.id: n for n in report.nodes}
+        helper_targets = _helper_targets(report)
         for node in report.nodes:
             if node.tier != "manipulate":
                 continue
-            mods = _active_modules_for_node(node.id, report, extraction)
+            mods = _active_modules_for_node(node.id, node_by_id, helper_targets, extraction)
             if not mods:
                 continue
             if node.subkind == "solver" or (
