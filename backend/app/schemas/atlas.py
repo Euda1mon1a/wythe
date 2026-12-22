@@ -9,7 +9,7 @@ import uuid
 from datetime import date, datetime
 from typing import Any, Literal
 
-from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
+from pydantic import BaseModel, ConfigDict, Field, PrivateAttr, field_validator, model_validator
 
 TierKind = Literal["truth", "manipulate", "display"]
 NodeSubkind = Literal[
@@ -319,6 +319,9 @@ class TruthAtlasReport(StrictSchema):
     legacy_bridge: LegacyBridgeSummary
     rulings: list[AuditRulingRead] = Field(default_factory=list)
     plugin_runs: list[PluginRunSummary] = Field(default_factory=list)
+    # Set on strict scans: the `content_digest` a non-strict scan of the same input has. In memory
+    # only, so a report read back from a snapshot does not know it.
+    _relaxed_digest: str | None = PrivateAttr(default=None)
 
 
 class StackProfileRead(StrictSchema):

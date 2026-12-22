@@ -2703,7 +2703,11 @@ def _execute_tool(
         lines = ["## Registered Targets"]
         for t in targets:
             lines.append(f"- `{t.slug}` ({t.stack_profile_slug}) -> `{t.repo_path}`")
-            lines.append(f"  - {_format_scan_status(get_scan_status(session, t))}")
+            try:
+                status_line = _format_scan_status(get_scan_status(session, t))
+            except (OSError, RuntimeError) as exc:  # e.g. the folder became a symlink loop
+                status_line = f"scan status unavailable: {type(exc).__name__}"
+            lines.append(f"  - {status_line}")
         lines.append(f"\n## Enabled Stack Profiles ({len(profiles)})")
         for p in profiles:
             lines.append(f"- `{p.slug}`: {p.truth_adapter} + {p.manipulator_adapter} + {p.display_adapter}")
