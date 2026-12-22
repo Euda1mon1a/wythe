@@ -71,11 +71,11 @@ _IMPORT_RE = re.compile(
     re.MULTILINE,
 )
 _REEXPORT_NAMED_RE = re.compile(
-    r"""export\s*\{(?P<names>[^}]+)\}\s*from\s*['"](?P<spec>[^'"]+)['"]""",
+    r"""export\s*(?:type\s*)?\{(?P<names>[^}]+)\}\s*from\s*['"](?P<spec>[^'"]+)['"]""",
     re.MULTILINE,
 )
 _REEXPORT_STAR_RE = re.compile(
-    r"""export\s*\*\s*from\s*['"](?P<spec>[^'"]+)['"]""",
+    r"""export\s*(?:type\s*)?\*\s*(?:as\s+[\w$]+\s*)?from\s*['"](?P<spec>[^'"]+)['"]""",
     re.MULTILINE,
 )
 _HTTP_CALL_START_RE = re.compile(

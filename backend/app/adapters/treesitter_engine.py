@@ -95,6 +95,9 @@ _TS_TYPE_MODULE_RE = re.compile(
     rb"""|(?<![\w$.])(?<!typeof )(?P<imp>import[ \t]*\(\s*(?:'[^'\\\r\n]*'|"[^"\\\r\n]*")\s*\))"""
     rb"""\s*\.(?!\s*(?:then|catch|finally)\b)"""
 )
+# An attribute string that ends in `&`: the grammar runs past its closing quote, so the error can
+# surface anywhere later in the file.
+_TS_ATTR_END_AMP_RE = re.compile(rb"""=[ \t]*(?:"[^"\r\n]*&"|'[^'\r\n]*&')""")
 _AMP_MASK = b"\x01"
 
 
@@ -124,6 +127,11 @@ def _update_ts_masks(root: Any, raw: bytes, masks: dict[int, bytes]) -> bool:
                         del masks[pos]
         if node.has_error:
             stack.extend(node.children)
+
+    if spans and not before:
+        for match in _TS_ATTR_END_AMP_RE.finditer(raw):
+            if _TS_BARE_AMP_RE.match(raw, match.end() - 2):
+                masks[match.end() - 2] = _AMP_MASK
 
     # `seen` and `line` only move forward, so nested or same-line errors never rescan a byte.
     seen = line = 0

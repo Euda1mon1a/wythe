@@ -44,6 +44,14 @@ VALID = {
     "jsx-text-between-expressions": (".tsx", "const A = () => <p>{x} & {y}&{z & 1}& <b>&</b></p>;"),
     "jsx-entity-outside-grammar": (".tsx", "const A = () => <p>&frac12; &#128230; R&D; ok</p>;"),
     "jsx-attribute": (".tsx", 'const A = () => <a href="/items?type=a&view=b" title=\'x&y\'>go</a>;'),
+    "jsx-attribute-ending-in-amp": (
+        ".tsx",
+        "const n = x &'3';\nconst A = () => <J separator=\"&\" className=\"row\">x</J>;",
+    ),
+    "jsx-attribute-ending-in-amp-far-from-the-error": (
+        ".tsx",
+        'const A = () => <select>\n<option value="&">and</option>\n<option value="or" className="q">or</option>\n</select>;',
+    ),
     "jsx-beside-operators": (
         ".tsx",
         "const A = (p: P & Q) => <p title={a & b}>R & D {f<A & B>(a & b)}</p>; type T = A & B;",
@@ -64,6 +72,8 @@ BROKEN = {
     "mismatched-tag": (".tsx", "const A = () => <h4>Browse & Filter</h3>;"),
     "unclosed-function": (".tsx", "const A = () => <h4>Browse & Filter</h4>; function f( {"),
     "unterminated-attribute": (".tsx", 'const A = () => <a href="/items?a=1&b=2>x</a>;'),
+    "unterminated-attribute-ending-in-amp": (".tsx", 'const A = () => <J separator="& className="row">x</J>;'),
+    "mismatched-tag-after-attribute-ending-in-amp": (".tsx", 'const A = () => <J separator="&" className="row">x</K>;'),
     "brace-in-text": (".tsx", "const A = () => <p>a & b } c</p>;"),
     "dangling-operator": (".ts", "const a = 1 & ;"),
     "dangling-operator-beside-jsx": (".tsx", "const A = () => <p>R & D</p>; const a = 1 & ;"),
@@ -156,6 +166,49 @@ def test_display_adapters_keep_coverage_complete_for_valid_syntax(
     broken = adapter().extract(tmp_path, "frontend")
     assert broken.coverage_complete is False
     assert sum("parse error in `components/Panel.tsx`" in n for n in broken.notes) == 1
+
+
+@pytest.mark.parametrize("access", ["", "[]", "['id']"])
+@pytest.mark.parametrize(
+    ("adapter", "dependency", "entry"),
+    [
+        (TypeScriptNextJsAdapter, "next", "frontend/src/app/page.tsx"),
+        (TypeScriptReactSpaAdapter, "react", "frontend/src/App.tsx"),
+    ],
+)
+def test_import_type_keeps_its_link_with_array_or_index_access(
+    tmp_path: Path, adapter: Any, dependency: str, entry: str, access: str
+) -> None:
+    _w(tmp_path, "frontend/package.json", f'{{"dependencies":{{"{dependency}":"1.0.0"}}}}')
+    _w(tmp_path, "frontend/src/components/parcel-types.ts", "export interface Parcel { id: string }\n")
+    spec = "../components/parcel-types" if dependency == "next" else "./components/parcel-types"
+    _w(
+        tmp_path,
+        entry,
+        f"interface Props {{ item: import('{spec}').Parcel{access} }}\n"
+        "export default function Page(props: Props) { return <p />; }\n",
+    )
+    result = adapter().extract(tmp_path, "frontend")
+    assert result.coverage_complete is True
+    assert [e.target_id for e in result.edges] == ["d:component:components.parcel-types"]
+
+
+@pytest.mark.parametrize(
+    "reexport", ["*", "* as ns", "type *", "type * as ns", "{ Parcel }", "type { Parcel }"]
+)
+def test_every_reexport_form_links_through_an_index_file(tmp_path: Path, reexport: str) -> None:
+    name = "ns" if " as " in reexport else "Parcel"
+    _w(tmp_path, "frontend/package.json", '{"dependencies":{"react":"1.0.0"}}')
+    _w(tmp_path, "frontend/src/components/index.ts", f"export {reexport} from './parcel-types';\n")
+    _w(tmp_path, "frontend/src/components/parcel-types.ts", "export interface Parcel { id: string }\n")
+    _w(
+        tmp_path,
+        "frontend/src/App.tsx",
+        f"import type {{ {name} }} from './components';\nexport default function App() {{ return <p />; }}\n",
+    )
+    result = TypeScriptReactSpaAdapter().extract(tmp_path, "frontend")
+    assert result.coverage_complete is True
+    assert [e.target_id for e in result.edges] == ["d:component:components.parcel-types"]
 
 
 @pytest.mark.parametrize(
