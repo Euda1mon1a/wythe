@@ -251,6 +251,10 @@ protocols simultaneously on one plugin object:
   (rolling back partial list mutations) and appends a diagnostic scan
   note instead of crashing core `wythe scan` / `wythe gate` (unless
   strict plugin mode is requested).
+- **No scans from a second thread**: Overlapping requests for one
+  target share a running scan. A hook must not start a thread that asks
+  Wythe for a scan and then wait for it: that thread would wait on the
+  scan the hook is part of. Asking on the hook's own thread is safe.
 
 ### Optional First-Party Companion Packages (`plugins/wythe-plugin-*`)
 

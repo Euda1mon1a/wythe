@@ -3,8 +3,10 @@
 from __future__ import annotations
 
 import asyncio
+import subprocess
 import threading
 from collections.abc import Callable
+from datetime import timedelta
 from pathlib import Path
 from typing import Any
 
@@ -12,13 +14,16 @@ import pytest
 from fastapi.testclient import TestClient
 from sqlalchemy.orm import Session
 
+from app.adapters.base import RawCandidateFinding
 from app.adapters.plugin_registry import (
+    PluginRuleSpec,
     PluginViewSpec,
     WythePluginSpec,
     collect_enabled_plugin_views,
 )
 from app.api.routes import rulings as rulings_routes
 from app.api.routes import scans as scans_routes
+from app.core.clock import utc_now
 from app.db.session import get_session_factory
 from app.main import create_app
 from app.models import RatchetBaseline
@@ -27,7 +32,12 @@ from app.schemas.atlas import (
     OnDeviceEngineStatus,
     TargetProjectCreate,
 )
-from app.services import investigation_service, on_device_llm_service, scanner_service
+from app.services import (
+    investigation_service,
+    mcp_service,
+    on_device_llm_service,
+    scanner_service,
+)
 from app.services.governance_service import (
     get_target_by_slug,
     record_audit_ruling,
@@ -589,3 +599,156 @@ def test_a_failed_scan_is_named_to_the_map_and_to_the_question(
         retried = client.post("/api/v1/ask", json=question)
         assert retried.status_code == 200, retried.text
         assert len(prompts) == 1
+
+
+def _git(repo: Path, *args: str) -> str:
+    identity = ("-c", "user.name=operator", "-c", "user.email=operator@example.com")
+    run = subprocess.run(["git", *identity, *args], cwd=repo, check=True, capture_output=True, text=True)
+    return run.stdout.strip()
+
+
+def test_a_commit_in_an_enclosing_repository_is_never_answered_by_an_older_scan(
+    slow_scan: _SlowScan, db_session: Session, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The target is a package folder, so its own folder has no `.git` to read HEAD from."""
+    monkeypatch.setattr(
+        scans_routes,
+        "collect_enabled_plugin_views",
+        lambda **kw: collect_enabled_plugin_views(plugins=[_node_count_view()], **kw),
+    )
+    slow_scan.release.set()
+    monorepo = tmp_path / "monorepo"
+    package = _write_parcel_repo(monorepo / "apps" / "parcels")
+    _git(monorepo, "init", "-q")
+    _git(monorepo, "add", ".")
+    _git(monorepo, "commit", "-q", "-m", "first")
+    (package / "backend" / "app" / "notes.py").write_text("NOTE = 'parcels'\n", encoding="utf-8")
+    register_target(
+        db_session, TargetProjectCreate(slug="parcels", name="parcels", repo_path=str(package))
+    )
+    base = "/api/v1/scans/parcels"
+    with TestClient(create_app()) as client:
+        before = client.get(base).json()
+        assert before["source_commit"] == _git(monorepo, "rev-parse", "HEAD")
+        _git(monorepo, "add", ".")
+        _git(monorepo, "commit", "-q", "-m", "second")  # no file on disk changes
+        head = _git(monorepo, "rev-parse", "HEAD")
+        assert head in client.get(f"{base}/openlineage").text
+        node_id = next(n["id"] for n in before["nodes"] if n["tier"] == "truth")
+        ruling = client.post(
+            "/api/v1/rulings/parcels",
+            json={
+                "node_id": node_id,
+                "disposition": "accepted_clean",
+                "summary": "Parcels are the only store.",
+                "recorded_by": "operator",
+            },
+        ).json()
+        assert ruling["audited_commit"] == head
+
+        _git(monorepo, "commit", "-q", "--allow-empty", "-m", "third")
+        rescanned = client.post(base).json()
+        view = client.get(
+            f"{base}/views/parcel-counts",
+            params={"strict": "false", "expected_digest": rescanned["content_digest"]},
+        )
+        assert view.status_code == 200, view.text
+        assert client.get(base).json()["source_commit"] == _git(monorepo, "rev-parse", "HEAD")
+
+
+def test_only_source_files_in_build_folders_count_as_scan_input(tmp_path: Path) -> None:
+    fingerprint = investigation_service.compute_repo_tree_fingerprint
+    for folder in ("build", "dist"):
+        package = tmp_path / "backend" / "app" / folder / "lib"
+        package.mkdir(parents=True)
+        (package / "routes.py").write_text("ROUTES = 1\n", encoding="utf-8")
+        before = fingerprint(tmp_path)
+        (package / "bundle.css").write_text("p {}\n", encoding="utf-8")
+        assert fingerprint(tmp_path) == before
+        (package / "routes.py").write_text("ROUTES = 2\n", encoding="utf-8")
+        assert fingerprint(tmp_path) != before
+
+
+def test_relaxed_report_keeps_the_digest_of_a_direct_scan_beside_deep_zoom_findings(
+    slow_scan: _SlowScan, db_session: Session, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Z=2 findings change the report but never its digest, whichever gate asks first."""
+    label = RawCandidateFinding(
+        rule_code="LBL-001",
+        node_id=None,
+        source_file="backend/app/models.py",
+        line=5,
+        title="Label missing",
+        detail="The parcel has no label.",
+        remediation="Add one.",
+    )
+    labels = WythePluginSpec(
+        name="labels",
+        kind="stratum_inspector",
+        origin="entry_point",
+        rules=(PluginRuleSpec(rule_code="LBL-001", tier="truth", title="Label missing"),),
+        post_scan_hook=lambda _root, _report: {"findings": [label]},
+    )
+    monkeypatch.setattr(scanner_service, "discover_plugins", lambda **_kw: [labels])
+    slow_scan.release.set()
+    target = _register(db_session, tmp_path)
+    strict = slow_scan.real(db_session, target, strict_gate=True, persist_snapshot=False)
+    assert "LBL-001" in {f.rule_code for f in strict.findings}
+    db_session.add_all(
+        RatchetBaseline(
+            target_id=target.id,
+            rule_code=row.rule_code,
+            max_allowed_count=row.observed_count,
+            recorded_commit=strict.source_commit,
+            recorded_by="operator",
+            recorded_at=strict.observed_at,
+        )
+        for row in strict.gate.rule_counts
+        if row.observed_count and row.rule_code != "LBL-001"
+    )
+    db_session.commit()
+
+    shared = get_or_run_cached_scan(db_session, target, strict_gate=False)
+    assert [c["strict_gate"] for c in slow_scan.calls] == [True]
+    direct = slow_scan.real(db_session, target, strict_gate=False, persist_snapshot=False)
+    assert (shared.gate.verdict, shared.content_digest) == ("RATCHET_PASS", direct.content_digest)
+
+    # A snapshot does not record which findings came later, so it cannot answer the other gate.
+    slow_scan.real(db_session, target, strict_gate=True, persist_snapshot=True)
+    again = get_or_run_cached_scan(db_session, target, strict_gate=False)
+    assert again.content_digest == direct.content_digest
+    assert [c["strict_gate"] for c in slow_scan.calls] == [True, True]
+
+
+def test_a_reused_report_is_valid_now_and_keeps_its_observation_time(
+    slow_scan: _SlowScan, db_session: Session, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    slow_scan.release.set()
+    target = _register(db_session, tmp_path)
+    monkeypatch.setattr(scanner_service, "utc_now", lambda: utc_now() - timedelta(hours=3))
+    first = get_or_run_cached_scan(db_session, target)
+    assert first.valid_until < utc_now()
+    again = get_or_run_cached_scan(db_session, target)
+    assert len(slow_scan.calls) == 1
+    assert again.observed_at == first.observed_at
+    assert again.valid_until > utc_now()
+
+
+def test_one_unreadable_target_does_not_hide_the_others(
+    slow_scan: _SlowScan, db_session: Session, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    slow_scan.release.set()
+    _register(db_session, tmp_path, "parcels")
+    _register(db_session, tmp_path, "couriers")
+    real_status = mcp_service.get_scan_status
+
+    def _status(session: Session, target: Any) -> Any:
+        if target.slug == "couriers":
+            raise RuntimeError("Symlink loop")
+        return real_status(session, target)
+
+    monkeypatch.setattr(mcp_service, "get_scan_status", _status)
+    with TestClient(create_app()) as client:
+        listing = _mcp_target_list(client)
+    assert "no completed scan recorded" in listing
+    assert "scan status unavailable: RuntimeError" in listing
