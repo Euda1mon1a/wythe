@@ -432,6 +432,10 @@ def test_portable_governance_bundle_export_and_ci_sync_roundtrip(
         assert rules_b["TRUTH-004"].blocks_gate is True
         vocabs_b = {v.token for v in list_policy_vocabularies(sess_b, target_id=tgt_b.id)}
         assert "TENANT_SLO_CAP" in vocabs_b
-        assert len(list_ratchet_baselines(sess_b, tgt_b.id)) == 26
+        # Installed plugins add rules of their own, so compare with what was exported (#174).
+        exported = json.loads(bundle_file.read_text(encoding="utf-8"))["ratchet_baselines"]
+        codes_b = {b.rule_code for b in list_ratchet_baselines(sess_b, tgt_b.id)}
+        assert codes_b == {item["rule_code"] for item in exported}
+        assert set(global_rules_b) <= codes_b
         assert len(list_rulings(sess_b, tgt_b.id)) == 1
     get_session_factory.cache_clear()
