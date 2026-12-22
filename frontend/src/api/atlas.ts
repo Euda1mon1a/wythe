@@ -95,6 +95,7 @@ export type AuditRulingCreate = components['schemas']['AuditRulingCreate'];
 export type RatchetBaselineRead = components['schemas']['RatchetBaselineRead'];
 export type RatchetCaptureRequest = components['schemas']['RatchetCaptureRequest'];
 export type ScanSnapshotSummary = components['schemas']['ScanSnapshotSummary'];
+export type ScanStatusRead = components['schemas']['ScanStatusRead'];
 export type AdapterSlotSchema = components['schemas']['AdapterSlotSchema'];
 export type StackProfileRead = components['schemas']['StackProfileRead'];
 export type StackDetectionResult = components['schemas']['StackDetectionResult'];
@@ -701,6 +702,8 @@ export const atlasApi = {
 
   getScan: (targetSlug: string) =>
     get<TruthAtlasReport>(`/scans/${targetSlug}`),
+  getScanStatus: (targetSlug: string) =>
+    get<ScanStatusRead>(`/scans/${encodeURIComponent(targetSlug)}/status`),
   triggerScan: (targetSlug: string) =>
     post<TruthAtlasReport>(`/scans/${targetSlug}`),
   getScanHistory: (targetSlug: string) =>
@@ -773,9 +776,11 @@ export const atlasApi = {
   getPluginInventory: () => get<PluginInventory>('/plugins'),
   listScanViews: (targetSlug: string) =>
     get<PluginViewListResponse>(`/scans/${encodeURIComponent(targetSlug)}/views`),
-  getScanView: (targetSlug: string, viewKey: string) =>
+  /** `expectedDigest` comes from `getScan` or `triggerScan`, which both read the non-strict scan. */
+  getScanView: (targetSlug: string, viewKey: string, expectedDigest: string) =>
     get<PluginViewRead>(
-      `/scans/${encodeURIComponent(targetSlug)}/views/${encodeURIComponent(viewKey)}`,
+      `/scans/${encodeURIComponent(targetSlug)}/views/${encodeURIComponent(viewKey)}` +
+        `?strict=false&expected_digest=${encodeURIComponent(expectedDigest)}`,
     ),
   listStackProfiles: () => get<StackProfileRead[]>('/adapters/profiles'),
   detectStack: (repoPath: string) =>

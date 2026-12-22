@@ -430,6 +430,21 @@ class ScanSnapshotSummary(StrictSchema):
     warning_finding_count: int
 
 
+class ScanStatusRead(StrictSchema):
+    """Whether this Wythe process is scanning a target now, and its last completed scan (#159).
+
+    `running` covers scans in the answering process only: a CLI scan in another terminal is
+    not visible here. The last completed scan also counts sealed snapshots in the database.
+    """
+
+    target_slug: str
+    running: bool
+    running_since: datetime | None = None
+    running_seconds: float | None = None
+    last_completed_at: datetime | None = None
+    last_completed_digest: str | None = None
+
+
 class PolicyVocabularyRead(StrictSchema):
     id: int
     domain_pack: str
@@ -1181,6 +1196,16 @@ class PluginViewRead(StrictSchema):
     observed_at: datetime
     worktree_dirty: bool | None = None
     payload: dict[str, Any] = Field(default_factory=dict)
+
+
+class ScanDigestConflictRead(StrictSchema):
+    """HTTP 409 body: the caller asked for one scan and the server now holds another (#156)."""
+
+    detail: str
+    target_slug: str
+    expected_digest: str
+    current_digest: str
+    source_commit: str
 
 
 class OpenLineageTargetInfo(StrictSchema):

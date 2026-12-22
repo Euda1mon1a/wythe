@@ -48,6 +48,7 @@ import { CommandPalette } from '@/components/CommandPalette';
 import { GateAndRulesView } from '@/components/GateAndRulesView';
 import { InvestigationSessionBar } from '@/components/InvestigationCollabControls';
 import { HubSurfaceMapView } from '@/components/HubSurfaceMapView';
+import { ScanLoadingState } from '@/components/ScanLoadingState';
 import { LineageExplorer } from '@/components/LineageExplorer';
 import { NodeInspector } from '@/components/NodeInspector';
 import { WhatsThisModal } from '@/components/WhatsThisModal';
@@ -238,7 +239,12 @@ export default function WytheWorkspacePage() {
     writePersistedActiveSlug(activeSlug);
   }, [activeSlug]);
 
-  const { data: report, isLoading: loadingScan, error: scanError } = useTargetScan(activeSlug);
+  const {
+    data: report,
+    isLoading: loadingScan,
+    error: scanError,
+    refetch: retryScan,
+  } = useTargetScan(activeSlug);
   const { data: rules = [] } = useRules();
   const { data: vocabularies = [] } = useVocabularies();
   const { data: slots = [] } = useAdapterSlots();
@@ -3989,14 +3995,17 @@ export default function WytheWorkspacePage() {
       {/* Main Split Workspace + Right-Hand Inspector */}
       <div className="grid flex-1 grid-cols-1 lg:grid-cols-12">
         <main id="main-workspace" className="p-5 lg:col-span-9">
-          {loadingScan && (
-            <div className="flex h-96 items-center justify-center font-mono text-xs text-slate-300">
-              Scanning 3-tier syntax trees &amp; verifying cross-tier lineage…
-            </div>
-          )}
+          {loadingScan && <ScanLoadingState activeSlug={activeSlug} />}
           {scanError && (
-            <div className="border border-rose-500/30 bg-rose-950/20 p-5 font-mono text-xs text-rose-300">
-              Failed to load scan: {(scanError as Error).message}
+            <div role="alert" className="space-y-2 border border-rose-500/30 bg-rose-950/20 p-5 font-mono text-xs text-rose-300">
+              <p>Failed to load scan: {(scanError as Error).message}</p>
+              <button
+                type="button"
+                onClick={() => void retryScan()}
+                className="min-h-6 border border-slate-700 bg-slate-900 px-2 py-0.5 text-slate-200 hover:border-teal-400 hover:text-teal-200 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-teal-400"
+              >
+                Retry scan
+              </button>
             </div>
           )}
 
