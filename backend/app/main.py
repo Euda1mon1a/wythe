@@ -18,6 +18,7 @@ from app import __version__
 from app.api.routes import api_router
 from app.core.config import Settings, load_settings
 from app.db.base import Base
+from app.db.schema_upgrades import allow_plugin_rule_baselines
 from app.db.seed import seed_catalog_if_needed
 from app.db.session import build_engine, get_session_factory
 
@@ -189,6 +190,8 @@ def initialize_database(database_url: str | None = None) -> None:
     resolved = database_url or settings.database_url
     engine = build_engine(resolved)
     Base.metadata.create_all(bind=engine)
+    with engine.begin() as conn:
+        allow_plugin_rule_baselines(conn)
     factory = get_session_factory(resolved)
     with factory() as session:
         seed_catalog_if_needed(session)

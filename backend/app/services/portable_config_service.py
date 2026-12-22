@@ -44,6 +44,7 @@ from app.services.ruling_metadata import (
 )
 
 _MAX_GOV_BYTES = 2_000_000
+_MAX_RULE_CODE = 32  # atlas_ratchet_baselines.rule_code
 _TARGET_GOV_META = MetaData()
 _TARGET_GOV_TABLE = Table(
     "target_governance_bundles",
@@ -568,15 +569,15 @@ def sync_portable_bundle_from_disk(
                 select(RatchetBaseline).where(RatchetBaseline.target_id == target.id)
             ).all()
         }
-        desired_baseline_codes = {
-            bi.rule_code for bi in bundle.ratchet_baselines if bi.rule_code in known_rule_codes
-        }
+        # A plugin's rule is not in the catalog, and that plugin may not be installed here.
+        portable_baselines = [
+            bi for bi in bundle.ratchet_baselines if 0 < len(bi.rule_code) <= _MAX_RULE_CODE
+        ]
+        desired_baseline_codes = {bi.rule_code for bi in portable_baselines}
         for code, stale_b in existing_b.items():
             if code not in desired_baseline_codes:
                 session.delete(stale_b)
-        for bi in bundle.ratchet_baselines:
-            if bi.rule_code not in known_rule_codes:
-                continue
+        for bi in portable_baselines:
             prev_b = existing_b.get(bi.rule_code)
             if prev_b is None:
                 session.add(

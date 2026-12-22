@@ -68,7 +68,7 @@ CREATE TABLE atlas_scan_snapshots (
 CREATE TABLE atlas_ratchet_baselines (
     id SERIAL PRIMARY KEY,
     target_id INTEGER NOT NULL REFERENCES atlas_targets(id) ON DELETE CASCADE,
-    rule_code VARCHAR(32) NOT NULL REFERENCES atlas_rule_policies(rule_code) ON DELETE CASCADE,
+    rule_code VARCHAR(32) NOT NULL,
     max_allowed_count INTEGER NOT NULL,
     recorded_commit VARCHAR(64) NOT NULL,
     recorded_by VARCHAR(64) NOT NULL,

@@ -52,11 +52,8 @@ class RatchetBaseline(Base):
         nullable=False,
         index=True,
     )
-    rule_code: Mapped[str] = mapped_column(
-        String(32),
-        ForeignKey("atlas_rule_policies.rule_code", ondelete="CASCADE"),
-        nullable=False,
-    )
+    # No foreign key to atlas_rule_policies: the gate also counts rules that plugins declare.
+    rule_code: Mapped[str] = mapped_column(String(32), nullable=False)
     max_allowed_count: Mapped[int] = mapped_column(Integer, nullable=False)
     recorded_commit: Mapped[str] = mapped_column(String(64), nullable=False)
     recorded_by: Mapped[str] = mapped_column(String(64), nullable=False)
