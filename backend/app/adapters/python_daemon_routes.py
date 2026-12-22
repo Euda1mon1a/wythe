@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import ast
+import posixpath
 import re
 import stat
 from dataclasses import dataclass, field
@@ -13,6 +14,14 @@ from app.adapters.deployment_sources import normalize_home
 from app.adapters.inline_store_truth import _collect_str_bindings, _eval_str_expr
 from app.adapters.launchd_sources import shell_references
 from app.adapters.service_sources import script_id, source_files, source_reference
+from app.adapters.subprocess_argv import (
+    ArgItem,
+    ArgValue,
+    ArgvReader,
+    Slot,
+    command_words,
+    script_slot,
+)
 from app.adapters.ts_workspace import safe_read_repo_text, safe_resolve_contained_path
 from app.schemas.atlas import AtlasEdge, AtlasNode
 
@@ -2102,6 +2111,66 @@ def _extract_subprocess_targets(
 
     mod_env = _collect_str_bindings(tree.body, {})
     found: dict[str, tuple[int, list[str]]] = {}
+    reader: ArgvReader | None = None
+
+    def _is_subproc(call: ast.Call) -> bool:
+        fn = call.func
+        return (
+            isinstance(fn, ast.Attribute)
+            and fn.attr in _SUBPROC_FUNCS
+            and isinstance(fn.value, ast.Name)
+            and fn.value.id in subproc_mods
+        ) or (isinstance(fn, ast.Name) and fn.id in direct_funcs)
+
+    def _module_targets(mod_ref: str) -> set[str]:
+        hits: set[str] = set()
+        if "__dyn__" in mod_ref:
+            return hits
+        for base in [*roots, list(PurePosixPath(rel).parent.parts)]:
+            prefix = "/".join([*base, *mod_ref.split(".")])
+            hits.update({f"{prefix}.py", f"{prefix}/__init__.py"} & py_paths)
+        return hits - {rel}
+
+    def _token_targets(tokens: list[str | None]) -> set[str]:
+        hits: set[str] = set()
+        for idx, tok in enumerate(tokens):
+            if tok == "-m" and idx + 1 < len(tokens) and tokens[idx + 1]:
+                hits |= _module_targets(tokens[idx + 1] or "")
+            elif tok:
+                hits |= _resolve_candidate_script(tok, rel, paths, deployments)
+        return hits
+
+    def _fixed_targets(val: ArgValue) -> set[str]:
+        if val.kind == "repo":
+            return ({posixpath.normpath(val.text)} & paths) - {rel}
+        if val.kind != "text" or any(ch.isspace() for ch in val.text):
+            return set()
+        return _resolve_candidate_script(val.text, rel, paths, deployments)
+
+    def _slot_targets(slot: Slot, val: ArgValue | None) -> set[str]:
+        if val is None or slot not in {"script", "module"}:
+            return set()
+        return _fixed_targets(val) if slot == "script" else _module_targets(val.text)
+
+    def _argv_targets(items: list[ArgItem], call: ast.Call, argv: ArgvReader) -> set[str]:
+        slot, idx = script_slot([it.value for it in items], lambda v: bool(_fixed_targets(v)))
+        if slot != "unknown":
+            if slot == "none" or idx >= len(items):
+                return set()
+            item = items[idx]
+            hits = _slot_targets(slot, item.value)
+            if slot == "command" and item.value is not None and not item.inline:
+                words = command_words(item.value.text)
+                word_slot, at = script_slot(words, lambda v: bool(_fixed_targets(v)))
+                hits = _slot_targets(word_slot, words[at] if at < len(words) else None)
+            if hits or not item.inline:
+                return hits
+            if slot != "module":
+                return _token_targets([argv.loose_text(item.expr, call)])
+        # Unrecognized launcher: only arguments written in the call itself are considered.
+        return _token_targets(
+            [argv.loose_text(it.expr, call) if it.inline else None for it in items]
+        )
 
     def _record(target: str, ln: int, scope: str) -> None:
         if target not in found:
@@ -2110,6 +2179,7 @@ def _extract_subprocess_targets(
             found[target][1].append(scope)
 
     def _scan_stmts(stmts: list[ast.stmt], scope_name: str, outer_env: dict[str, str]) -> None:
+        nonlocal reader
         env = _collect_str_bindings(stmts, outer_env)
         for s in stmts:
             if isinstance(s, (ast.FunctionDef, ast.AsyncFunctionDef)):
@@ -2124,43 +2194,25 @@ def _extract_subprocess_targets(
             for node in ast.walk(s):
                 if not isinstance(node, ast.Call):
                     continue
-                fn = node.func
-                is_subproc = (
-                    isinstance(fn, ast.Attribute)
-                    and fn.attr in _SUBPROC_FUNCS
-                    and isinstance(fn.value, ast.Name)
-                    and fn.value.id in subproc_mods
-                ) or (isinstance(fn, ast.Name) and fn.id in direct_funcs)
-                if not is_subproc:
+                if not _is_subproc(node):
                     continue
-                is_exec = isinstance(fn, ast.Attribute) and fn.attr == "create_subprocess_exec"
+                if reader is None:
+                    reader = ArgvReader(tree, rel, _is_subproc)
+                fn = node.func
                 cmd_expr: ast.AST | None = None
-                if is_exec:
-                    tokens = [_eval_str_expr(a, env) for a in node.args]
+                if isinstance(fn, ast.Attribute) and fn.attr == "create_subprocess_exec":
+                    items: list[ArgItem] | None = reader.exec_items(node)
                 else:
                     cmd_expr = node.args[0] if node.args else next((kw.value for kw in node.keywords if kw.arg in {"args", "cmd"}), None)
-                    if isinstance(cmd_expr, (ast.List, ast.Tuple)):
-                        tokens = [_eval_str_expr(el, env) for el in cmd_expr.elts]
-                    else:
-                        s_cmd = _eval_str_expr(cmd_expr, env)
-                        tokens = [s_cmd] if s_cmd else []
-
-                ln = getattr(node, "lineno", 1)
-                for idx, tok in enumerate(tokens):
-                    if not tok:
-                        continue
-                    if tok == "-m" and idx + 1 < len(tokens) and tokens[idx + 1]:
-                        mod_ref = tokens[idx + 1] or ""
-                        if "__dyn__" not in mod_ref:
-                            parent = list(PurePosixPath(rel).parent.parts)
-                            for base in [*roots, parent]:
-                                prefix = "/".join([*base, *mod_ref.split(".")])
-                                for cand_py in (f"{prefix}.py", f"{prefix}/__init__.py"):
-                                    if cand_py in py_paths and cand_py != rel:
-                                        _record(cand_py, ln, scope_name)
-                        continue
-                    for hit in sorted(_resolve_candidate_script(tok, rel, paths, deployments)):
-                        _record(hit, ln, scope_name)
+                    items = reader.items(cmd_expr, node)
+                if items is not None:
+                    hits = _argv_targets(items, node, reader)
+                elif isinstance(cmd_expr, ast.Name) and not reader.may_hold_text(cmd_expr.id, node):
+                    hits = set()
+                else:
+                    hits = _token_targets([_eval_str_expr(cmd_expr, env)])
+                for hit in sorted(hits):
+                    _record(hit, getattr(node, "lineno", 1), scope_name)
 
     _scan_stmts(tree.body, "*", mod_env)
     return found
