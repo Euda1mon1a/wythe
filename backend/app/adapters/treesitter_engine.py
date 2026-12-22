@@ -20,6 +20,7 @@ from __future__ import annotations
 
 import os
 import re
+import threading
 from functools import lru_cache
 from typing import Any
 
@@ -56,9 +57,7 @@ def has_treesitter() -> bool:
 
 
 @lru_cache(maxsize=8)
-def _get_parser(lang_key: str) -> Any:
-    if not _TS_IMPORT_OK:
-        return None
+def _get_language(lang_key: str) -> Any:
     lang_fn = {
         "ts": _ts_typescript.language_typescript,
         "tsx": _ts_typescript.language_tsx,
@@ -66,7 +65,24 @@ def _get_parser(lang_key: str) -> Any:
         "rust": _ts_rust.language,
         "go": _ts_go.language,
     }[lang_key]
-    return _ts.Parser(_ts.Language(lang_fn()))
+    return _ts.Language(lang_fn())
+
+
+_THREAD_PARSERS = threading.local()
+
+
+def _get_parser(lang_key: str) -> Any:
+    """Return the calling thread's parser for `lang_key`; never hand it to another thread.
+
+    A `Language` is immutable and shared. A `Parser` is mutable, and Tree-sitter raises "the parser
+    is already in use" when two threads parse with the same one (#159).
+    """
+    if not _TS_IMPORT_OK:
+        return None
+    parsers = _THREAD_PARSERS.__dict__
+    if lang_key not in parsers:
+        parsers[lang_key] = _ts.Parser(_get_language(lang_key))
+    return parsers[lang_key]
 
 
 def blank_comments_cst(source: str, lang_key: str) -> str | None:
