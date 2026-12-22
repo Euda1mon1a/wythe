@@ -15,6 +15,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Final, Literal
 
+from app.core.ast_walk import walk_nodes
 from app.schemas.atlas import AtlasNode, TruthAtlasReport
 from wythe_plugin_solver_chronicle.log_parser import (
     CpModelProtoSummary,
@@ -69,6 +70,11 @@ _CONSTRAINT_METHODS = frozenset(
         "AddAbsEquality",
         "AddElement",
     }
+)
+_BUILDER_CALLS = (
+    _VAR_METHODS
+    | _CONSTRAINT_METHODS
+    | {"AddAssumptions", "AddAssumption", "Minimize", "Maximize", "Solve"}
 )
 
 
@@ -244,6 +250,64 @@ def _eval_numeric_const(expr: ast.AST, const_map: dict[str, float]) -> float | N
     return None
 
 
+def _module_numeric_consts(tree: ast.Module) -> dict[str, float]:
+    const_map: dict[str, float] = {}
+    for stmt in tree.body:
+        if isinstance(stmt, ast.Assign) and len(stmt.targets) == 1 and isinstance(stmt.targets[0], ast.Name):
+            val = _eval_numeric_const(stmt.value, const_map)
+            if val is not None:
+                const_map[stmt.targets[0].id] = val
+    return const_map
+
+
+def _is_validator_name(name: str) -> bool:
+    return "validat" in name.lower()
+
+
+def _is_constraint_class_name(name: str) -> bool:
+    return name.endswith("Constraint") and not name.startswith("_")
+
+
+def _is_constraint_builder_name(name: str) -> bool:
+    return name.startswith(("add_", "build_")) and "constraint" in name.lower()
+
+
+def _mentions_cp_model(src: str) -> bool:
+    return any(
+        m in src for m in ("CpModel", "CpSolver", "NewBoolVar", "NewIntVar", "NewIntervalVar")
+    )
+
+
+def _may_yield_solver_facts(
+    rel_file: str, src: str, tree: ast.Module, nodes: list[ast.AST], *, writes_truth: bool
+) -> bool:
+    """False when no builder, validator, truncation or gap check below can fire for this module."""
+    if _is_validator_name(rel_file) or _mentions_cp_model(src):
+        return True
+    for item in tree.body:
+        if isinstance(item, ast.ClassDef) and _is_constraint_class_name(item.name):
+            return True
+        if isinstance(item, (ast.FunctionDef, ast.AsyncFunctionDef)) and (
+            _is_validator_name(item.name) or _is_constraint_builder_name(item.name)
+        ):
+            return True
+    int_args: list[ast.AST] = []
+    for sub in nodes:
+        if isinstance(sub, ast.Call):
+            mname = _call_method_name(sub)
+            if mname in _BUILDER_CALLS:
+                return True
+            if mname == "int" and len(sub.args) == 1:
+                int_args.append(sub.args[0])
+    if int_args:
+        const_map = _module_numeric_consts(tree)
+        for arg in int_args:
+            ev = _eval_numeric_const(arg, const_map)
+            if ev is not None and 0.0 < abs(ev) < 1.0:
+                return True
+    return writes_truth and "ObjectiveValue" in _collect_expr_names(tree)
+
+
 def _clean_col_name(raw_col: str) -> str:
     head = raw_col.strip().split(":", 1)[0].strip()
     return head.split(None, 1)[0].strip().strip('"').strip("`")
@@ -285,7 +349,7 @@ def _unwrap_chained_constraint_call(
 
 def _collect_expr_names(node: ast.AST) -> list[str]:
     names: list[str] = []
-    for sub in ast.walk(node):
+    for sub in walk_nodes(node):
         if isinstance(sub, ast.Name):
             names.append(sub.id)
         elif isinstance(sub, ast.Attribute):
@@ -353,6 +417,7 @@ def inspect_repo_solver_ast(repo_root: Path, report: TruthAtlasReport) -> RepoSo
             if n.tier == "manipulate" and n.source_file.endswith(".py")
         }
     )
+    # Holds only trees the second pass can use: a large repository's trees fill memory.
     parsed_trees: list[tuple[str, str | None, ast.Module, str]] = []
     all_called_names: set[str] = set()
     ordered_call_rank: dict[str, int] = {}
@@ -371,9 +436,13 @@ def inspect_repo_solver_ast(repo_root: Path, report: TruthAtlasReport) -> RepoSo
             (n.id for n in fnodes if n.subkind == "solver"),
             fnodes[0].id if fnodes else None,
         )
-        parsed_trees.append((rel_file, primary_nid, tree, src))
+        nodes = walk_nodes(tree)
+        if _may_yield_solver_facts(
+            rel_file, src, tree, nodes, writes_truth=primary_nid in writes_by_src
+        ):
+            parsed_trees.append((rel_file, primary_nid, tree, src))
         call_sites_in_file: list[tuple[int, int, str]] = []
-        for sub in ast.walk(tree):
+        for sub in nodes:
             if isinstance(sub, ast.Call):
                 mname = _call_method_name(sub)
                 if mname:
@@ -413,15 +482,10 @@ def inspect_repo_solver_ast(repo_root: Path, report: TruthAtlasReport) -> RepoSo
     gap_site: str | None = None
 
     for rel_file, nid, tree, src in parsed_trees:
-        const_map: dict[str, float] = {}
-        for stmt in tree.body:
-            if isinstance(stmt, ast.Assign) and len(stmt.targets) == 1 and isinstance(stmt.targets[0], ast.Name):
-                val = _eval_numeric_const(stmt.value, const_map)
-                if val is not None:
-                    const_map[stmt.targets[0].id] = val
+        const_map = _module_numeric_consts(tree)
 
-        is_validator_mod = "validat" in rel_file.lower()
-        file_has_cp = "CpModel" in src or "CpSolver" in src or any(m in src for m in ("NewBoolVar", "NewIntVar", "NewIntervalVar"))
+        is_validator_mod = _is_validator_name(rel_file)
+        file_has_cp = _mentions_cp_model(src)
         if file_has_cp and nid and nid not in solver_nids:
             solver_nids.append(nid)
         if is_validator_mod and nid and nid not in validator_nids:
@@ -433,8 +497,7 @@ def inspect_repo_solver_ast(repo_root: Path, report: TruthAtlasReport) -> RepoSo
         for item in tree.body:
             if (
                 isinstance(item, ast.ClassDef)
-                and item.name.endswith("Constraint")
-                and not item.name.startswith("_")
+                and _is_constraint_class_name(item.name)
                 and item.name not in all_called_names
             ):
                 unwired_sites.append(
@@ -452,14 +515,10 @@ def inspect_repo_solver_ast(repo_root: Path, report: TruthAtlasReport) -> RepoSo
             if not isinstance(item, (ast.FunctionDef, ast.AsyncFunctionDef)):
                 continue
             fname = item.name
-            if "validat" in fname.lower() and nid and nid not in validator_nids:
+            if _is_validator_name(fname) and nid and nid not in validator_nids:
                 validator_nids.append(nid)
 
-            is_exported_cst_fn = (
-                not fname.startswith("_")
-                and (fname.startswith("add_") and "constraint" in fname.lower() or fname.startswith("build_") and "constraint" in fname.lower())
-            )
-            if is_exported_cst_fn and fname not in all_called_names:
+            if _is_constraint_builder_name(fname) and fname not in all_called_names:
                 unwired_sites.append(
                     AstConstraintBuilderSite(
                         name_hint=fname,
@@ -489,7 +548,7 @@ def inspect_repo_solver_ast(repo_root: Path, report: TruthAtlasReport) -> RepoSo
             has_empty_guard = False
             has_for_loop = False
 
-            for stmt in ast.walk(item):
+            for stmt in walk_nodes(item):
                 if isinstance(stmt, ast.If):
                     test_src = ast.unparse(stmt.test) if hasattr(ast, "unparse") else ""
                     if "not " in test_src or "len(" in test_src:

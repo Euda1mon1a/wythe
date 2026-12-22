@@ -3,6 +3,8 @@
 from __future__ import annotations
 
 import argparse
+import contextlib
+import gc
 import importlib.metadata
 import json
 import os
@@ -11,7 +13,7 @@ import shlex
 import stat
 import sys
 import urllib.parse
-from collections.abc import Sequence
+from collections.abc import Iterator, Sequence
 from pathlib import Path
 
 import httpx
@@ -644,6 +646,22 @@ def _artifact_scope_from_args(args: argparse.Namespace):
         port_listeners=getattr(args, "port_listeners", None),
         probe_local_ports="true" if getattr(args, "probe_local_ports", False) else None,
     )
+
+
+@contextlib.contextmanager
+def _infrequent_gc() -> Iterator[None]:
+    """Collect cyclic garbage every 100,000 net allocations instead of every 700.
+
+    A scan builds tens of millions of short-lived syntax nodes. At the default threshold most
+    trees survive two collections, move to the oldest generation, and are rescanned there. A CLI
+    command scans and exits; the server keeps the interpreter's default.
+    """
+    previous = gc.get_threshold()
+    gc.set_threshold(100_000, *previous[1:])
+    try:
+        yield
+    finally:
+        gc.set_threshold(*previous)
 
 
 def _validate_active_cli_artifact_plugins(
@@ -1521,7 +1539,7 @@ def _main(argv: list[str] | None = None) -> int:
         factory = get_session_factory()
         allow_local = bool(getattr(args, "allow_local_plugins", False))
         local_mods = getattr(args, "local_plugins", None)
-        with factory() as session, _artifact_scope_from_args(args):
+        with factory() as session, _artifact_scope_from_args(args), _infrequent_gc():
             _validate_active_cli_artifact_plugins(
                 allow_local_plugins=allow_local,
                 local_plugin_modules=local_mods,

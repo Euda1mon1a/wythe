@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import ast
 import builtins
+import functools
 import re
 from collections.abc import Iterable
 from dataclasses import dataclass, field
@@ -261,6 +262,13 @@ class ParsedPythonModule:
     decorated_funcs: frozenset[str] = frozenset()
     qualified_router_includes: tuple[tuple[str, str], ...] = ()
     qualified_nested_router_includes: tuple[tuple[str, str], ...] = ()
+
+    @functools.cached_property
+    def called_receivers(self) -> frozenset[str]:
+        """Every dotted prefix of a called name: `a` and `a.b` for a call of `a.b.c`."""
+        return frozenset(
+            name[:i] for name in self.called for i, ch in enumerate(name) if ch == "."
+        )
 
 
 def _dotted(node: ast.AST) -> str | None:

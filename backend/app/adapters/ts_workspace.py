@@ -12,6 +12,7 @@ from pathlib import Path
 from typing import Any
 
 from app.adapters.treesitter_engine import _get_parser, has_treesitter
+from app.core.scan_memo import scan_memo
 
 MAX_FRONTEND_FILE_BYTES = 4 * 1024 * 1024
 
@@ -44,17 +45,25 @@ def _is_symlink(path: str) -> bool:
         return False
 
 
+def _resolve_link_free_root(repo_root: Path) -> Path | None:
+    try:
+        return None if repo_root.is_symlink() else repo_root.resolve()
+    except OSError:
+        return None
+
+
 def _contained_parts(candidate: Path, repo_root: Path) -> tuple[Path, list[str]] | None:
-    """Resolved root and the link-free component names of `candidate` below it, or `None`."""
+    """Resolved root and the link-free component names of `candidate` below it, or `None`.
+
+    A scan resolves its root once: where the root is depends on nothing inside the repository.
+    Every component below it is looked at on every call.
+    """
     cand_raw = str(candidate)
     root_raw = str(repo_root)
     if "\x00" in cand_raw or "\x00" in root_raw:
         return None
-    try:
-        if repo_root.is_symlink():
-            return None
-        repo_res = repo_root.resolve()
-    except OSError:
+    repo_res = scan_memo(("ts-root", root_raw), lambda: _resolve_link_free_root(repo_root))
+    if repo_res is None:
         return None
 
     cand_norm = _canonicalize_macos_system_prefix(candidate)
@@ -449,7 +458,18 @@ def probe_ts_candidate(
     *,
     exts: tuple[str, ...] = TS_SOURCE_EXTS,
 ) -> Path | None:
-    """Resolve a module path candidate to an existing regular source file inside `repo_root`."""
+    """Resolve a module path candidate to an existing regular source file inside `repo_root`.
+
+    Many files import the same module, and three passes resolve each import, so a scan keeps the
+    answer. It only names the file: reading it checks every path component again.
+    """
+    return scan_memo(
+        ("ts-candidate", str(cand), str(repo_root), exts),
+        lambda: _probe_ts_candidate(cand, repo_root, exts),
+    )
+
+
+def _probe_ts_candidate(cand: Path, repo_root: Path, exts: tuple[str, ...]) -> Path | None:
     safe_direct = safe_resolve_contained_path(cand, repo_root)
     if _safe_is_file(safe_direct):
         if safe_direct is not None and safe_direct.suffix in exts:
@@ -567,10 +587,7 @@ class WorkspaceResolver:
                             res.pkg_entries[pkg_name] = entry
         return res
 
-    def _nearest_tsconfig(self, from_file: Path) -> TsConfigPaths | None:
-        safe_from = safe_resolve_contained_path(from_file, self.repo_root)
-        if safe_from is None:
-            return None
+    def _nearest_tsconfig(self, safe_from: Path) -> TsConfigPaths | None:
         repo_res = self.repo_root.resolve()
         cur = safe_from.parent
         while cur.is_relative_to(repo_res):

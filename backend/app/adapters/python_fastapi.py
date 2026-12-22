@@ -199,7 +199,7 @@ def _is_passive_imported_symbol(
                 return False
         elif any(child == parent_stem for child, _ in pm.router_includes):
             return False
-    has_attr_call = any(c.startswith(f"{imported_sym}.") for c in pm.called)
+    has_attr_call = imported_sym in pm.called_receivers
     if imported_sym not in pm.called and not has_attr_call:
         stripped = imported_sym.lstrip("_")
         if stripped and stripped.isupper():
