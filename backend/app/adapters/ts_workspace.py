@@ -179,6 +179,10 @@ _REEXPORT_STAR_RE = re.compile(
     r"""(?:^|[;\r\n])[ \t]*export\s+\*\s+from\s+['"](?P<spec>[^'"]+)['"]"""
 )
 
+_REEXPORT_ANY_RE = re.compile(
+    r"""(?:^|[;\r\n])[ \t]*(?P<kw>export)\s*(?:\{(?P<clause>[^}]*)\}|\*(?:\s*as\s+(?P<ns>[A-Za-z_$][\w$]*))?)\s*from\s*['"](?P<spec>[^'"]+)['"]"""
+)
+
 
 def strip_jsonc(raw: str) -> str:
     """Strip // comments, /* */ comments, and trailing commas outside JSON string literals."""
@@ -738,6 +742,61 @@ def extract_ts_import_bindings(source: str, *, is_tsx: bool = False) -> list[TsI
             )
         )
     return fallback
+
+
+def extract_ts_reexport_bindings(source: str, *, is_tsx: bool = False) -> list[TsImportBinding]:
+    """Extract runtime `export ... from "..."` dependencies from any module, not only a barrel.
+
+    `imported_names` are the names taken from the target; `local_names` are the names this module
+    exports them as. `export *` is the name `*`, and `export * as ns` is a namespace. Type-only
+    re-exports load nothing at runtime and are left out.
+    """
+    out: list[TsImportBinding] = []
+
+    def add(spec: str, clause: str | None, namespace: str | None, line: int) -> None:
+        imported, local = _parse_clause_names(clause) if clause is not None else ([], [])
+        if clause is not None and not imported:
+            return
+        if clause is None and namespace is None:
+            imported, local = ["*"], ["*"]
+        out.append(
+            TsImportBinding(
+                spec=spec,
+                imported_names=tuple(imported),
+                local_names=tuple(local),
+                namespace_names=(namespace,) if namespace else (),
+                line=line,
+            )
+        )
+
+    parser = _get_parser("tsx" if is_tsx else "ts") if has_treesitter() else None
+    if parser is None:
+        for m in _REEXPORT_ANY_RE.finditer(source):
+            line = source.count("\n", 0, m.start("kw")) + 1
+            add(m.group("spec"), m.group("clause"), m.group("ns"), line)
+        return out
+
+    raw = source.encode("utf-8")
+
+    def text(node: Any) -> str:
+        return raw[node.start_byte : node.end_byte].decode("utf-8", errors="replace")
+
+    for stmt in parser.parse(raw).root_node.children:
+        src_node = stmt.child_by_field_name("source") if stmt.type == "export_statement" else None
+        if src_node is None or any(c.type == "type" for c in stmt.children):
+            continue
+        spec = text(src_node).strip().strip("'\"")
+        line = stmt.start_point[0] + 1
+        clause_node = next((c for c in stmt.children if c.type == "export_clause"), None)
+        ns_node = next((c for c in stmt.children if c.type == "namespace_export"), None)
+        if clause_node is not None:
+            add(spec, text(clause_node).strip("{}"), None, line)
+        elif ns_node is not None:
+            ns_id = next((c for c in ns_node.children if c.type == "identifier"), None)
+            add(spec, None, text(ns_id) if ns_id is not None else None, line)
+        elif any(c.type == "*" for c in stmt.children):
+            add(spec, None, None, line)
+    return out
 
 
 def _extract_local_string_defs(text: str, is_tsx: bool = False) -> tuple[dict[str, str], dict[str, dict[str, str]]]:

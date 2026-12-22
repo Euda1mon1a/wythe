@@ -58,6 +58,7 @@ from app.services.llm_context_service import (
     build_lineage_cone_slice,
     build_llms_txt_brief,
 )
+from app.services.page_map_service import build_page_route_map
 from app.services.scanner_service import run_target_scan
 from app.services.ui_focus_service import explain_ui_focus, read_saved_ui_focus_state
 from app.services.viewport_service import (
@@ -207,6 +208,30 @@ MCP_TOOLS: list[dict[str, Any]] = [
                 "target": {
                     "type": "string",
                     "description": "Registered target slug or repository path.",
+                },
+                "profile": {"type": "string", "default": "auto"},
+            },
+            "required": ["target"],
+            "additionalProperties": False,
+        },
+    },
+    {
+        "name": "wythe_pages",
+        "description": (
+            "List every frontend page with the backend routes it calls (method, path template, route "
+            "node ID, read or write), its unresolved calls, and redirect-only pages, as JSON."
+        ),
+        "annotations": {"readOnlyHint": True, "idempotentHint": True, "openWorldHint": False},
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "target": {
+                    "type": "string",
+                    "description": "Registered target slug or repository path.",
+                },
+                "page": {
+                    "type": "string",
+                    "description": "Only this page: a route path such as `/items`, a source file, or a node ID.",
                 },
                 "profile": {"type": "string", "default": "auto"},
             },
@@ -2847,6 +2872,11 @@ def _execute_tool(
             limit=limit,
             offset=offset,
         )
+
+    if canonical == "wythe_pages":
+        if report.page_routes is None:  # a stored snapshot leaves the page map out
+            report = run_target_scan(session, target, strict_gate=True, persist_snapshot=False)
+        return build_page_route_map(report, page=str(args.get("page") or "")).model_dump_json()
 
     if canonical == "wythe_openlineage":
         bundle = build_openlineage_static_bundle(report)

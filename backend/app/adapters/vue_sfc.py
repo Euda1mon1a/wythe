@@ -17,6 +17,8 @@ from app.adapters.frontend_common import (
     resolve_frontend_import,
     scan_display_module_semantics,
 )
+from app.adapters.treesitter_engine import has_treesitter
+from app.adapters.ts_call_paths import CallPathScan, locate_unresolved_calls
 from app.schemas.atlas import AtlasEdge, AtlasNode
 
 _EXTS = (".vue", ".ts", ".js")
@@ -95,8 +97,10 @@ class VueSfcDisplayAdapter:
         url_const_resolver = build_frontend_url_const_resolver(src_root, _EXTS, cleaned_cache=cleaned)
         comp_resolver_for = build_a11y_component_resolver(src_root, _EXTS)
         unobserved_a11y: list[str] = []
+        call_path_scans: dict[Path, CallPathScan] = {}
 
         for fpath, node in nodes_by_path.items():
+            call_paths: list[CallPathScan] = []
             specs, calls, mod_findings = scan_display_module_semantics(
                 node,
                 cleaned[fpath],
@@ -105,7 +109,10 @@ class VueSfcDisplayAdapter:
                 imported_url_consts=url_const_resolver(fpath, cleaned[fpath]),
                 component_resolver=comp_resolver_for(fpath, raw_sources[fpath]),
                 unobserved_a11y_out=unobserved_a11y,
+                call_paths_out=call_paths,
             )
+            if call_paths:
+                call_path_scans[fpath] = call_paths[0]
             http_calls.extend(calls)
             findings.extend(mod_findings)
             for spec in specs:
@@ -138,4 +145,7 @@ class VueSfcDisplayAdapter:
             http_calls=http_calls,
             findings=findings,
             notes=notes,
+            unresolved_calls=(
+                locate_unresolved_calls(call_path_scans, nodes_by_path) if has_treesitter() else None
+            ),
         )

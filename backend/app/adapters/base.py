@@ -108,6 +108,27 @@ class FrontendHttpCall:
 
 
 @dataclass(frozen=True)
+class UnresolvedHttpCall:
+    """An HTTP request whose path argument static analysis could not read.
+
+    It is reported, never judged: with no readable path there is no missing route to claim.
+    """
+
+    caller_node_id: str
+    http_method: str
+    # Source text of the path argument, e.g. `buildUrl(id)`.
+    path_expression: str
+    source_file: str
+    line: int
+    # True when the path is handed to a function that makes the request, e.g. `send("/items")`.
+    via_wrapper: bool = False
+    # Same meaning as on `FrontendHttpCall`.
+    caller_symbol: str | None = None
+    reachable: bool | None = None
+    entry_node_ids: tuple[str, ...] = ()
+
+
+@dataclass(frozen=True)
 class DisplayExtractionResult:
     """Normalized output of a Frontend Display adapter."""
 
@@ -120,6 +141,12 @@ class DisplayExtractionResult:
     local_route_patterns: list[str] = field(default_factory=list)
     notes: list[str] = field(default_factory=list)
     coverage_complete: bool = True
+    # Calls whose path could not be read; None when the adapter does not look for them.
+    unresolved_calls: list[UnresolvedHttpCall] | None = None
+    # True when `entry_node_ids` is complete: a call without one is reached by no page.
+    entry_pages_known: bool = False
+    # Page node ID -> where the page component always redirects.
+    page_redirects: dict[str, str] = field(default_factory=dict)
 
 
 class TruthTierAdapter(Protocol):

@@ -26,6 +26,8 @@ from app.adapters.frontend_common import (
     resolve_frontend_import,
     scan_display_module_semantics,
 )
+from app.adapters.treesitter_engine import has_treesitter
+from app.adapters.ts_call_paths import CallPathScan, locate_unresolved_calls, page_redirects
 from app.adapters.ts_reachability import (
     _SKIP_DIRS as _REACH_SKIP_DIRS,
 )
@@ -832,6 +834,13 @@ class TypeScriptReactSpaAdapter:
         sdk_index = WorkspaceSdkIndex.build(repo_res, ws_resolver)
         page_paths = {p for p, n in nodes_by_path.items() if n.subkind == "page"}
         unobserved_a11y: list[str] = []
+        call_path_scans: dict[Path, CallPathScan] = {}
+
+        def entry_node_ids(path: Path, symbol: str) -> tuple[str, ...]:
+            if reach is None:
+                return ()
+            roots = reach.reaching_roots(path, symbol, stop_paths=page_paths)
+            return tuple(nodes_by_path[rp].id for rp in roots if rp in nodes_by_path)
 
         for fpath, node in nodes_by_path.items():
             try:
@@ -840,6 +849,7 @@ class TypeScriptReactSpaAdapter:
                     cleaned[fpath],
                     is_tsx=fpath.suffix in (".tsx", ".jsx"),
                 )
+                call_paths: list[CallPathScan] = []
                 specs, calls, mod_findings = scan_display_module_semantics(
                     node,
                     cleaned[fpath],
@@ -853,7 +863,10 @@ class TypeScriptReactSpaAdapter:
                     uses_typed_sdk=uses_typed_sdk,
                     mount_prefixes=html_mount_prefixes,
                     html_api_base=html_api_base,
+                    call_paths_out=call_paths,
                 )
+                if call_paths:
+                    call_path_scans[fpath] = call_paths[0]
                 if reach is not None:
                     annotated_calls: list[FrontendHttpCall] = []
                     for c in calls:
@@ -866,11 +879,7 @@ class TypeScriptReactSpaAdapter:
                             live = reach.is_live(fpath, sym)
                             trail = reach.trail(fpath, sym) if live else ()
                             if live:
-                                entry_ids = tuple(
-                                    nodes_by_path[rp].id
-                                    for rp in reach.reaching_roots(fpath, sym, stop_paths=page_paths)
-                                    if rp in nodes_by_path
-                                )
+                                entry_ids = entry_node_ids(fpath, sym)
                         annotated_calls.append(
                             replace(
                                 c,
@@ -964,4 +973,13 @@ class TypeScriptReactSpaAdapter:
             findings=findings,
             coverage_complete=coverage_complete,
             notes=notes,
+            unresolved_calls=(
+                locate_unresolved_calls(call_path_scans, nodes_by_path, reach, entry_node_ids)
+                if has_treesitter()
+                else None
+            ),
+            entry_pages_known=reach is not None and reach.has_roots,
+            page_redirects=page_redirects(
+                {p: nodes_by_path[p].id for p in sorted(page_paths)}, cleaned, reach
+            ),
         )

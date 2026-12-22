@@ -893,6 +893,68 @@
         }
       }
     },
+    "/api/v1/scans/{target_slug}/pages": {
+      "get": {
+        "tags": [
+          "scans"
+        ],
+        "summary": "Export Target Page Routes",
+        "description": "Every frontend page with the backend routes it calls.",
+        "operationId": "export_target_page_routes_api_v1_scans__target_slug__pages_get",
+        "parameters": [
+          {
+            "name": "target_slug",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Target Slug"
+            }
+          },
+          {
+            "name": "page",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string",
+                  "maxLength": 1024
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "Only this page: a route path, source file, or node ID.",
+              "title": "Page"
+            },
+            "description": "Only this page: a route path, source file, or node ID."
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PageRouteMap"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/api/v1/scans/{target_slug}/context/cone": {
       "get": {
         "tags": [
@@ -8732,6 +8794,394 @@
         ],
         "title": "OwnerRuleSpec",
         "description": "Owner-declared domain or operational rule linked to its canonical source."
+      },
+      "PageBackendRoute": {
+        "properties": {
+          "http_method": {
+            "type": "string",
+            "title": "Http Method"
+          },
+          "route_path": {
+            "type": "string",
+            "title": "Route Path"
+          },
+          "route_node_id": {
+            "type": "string",
+            "title": "Route Node Id"
+          },
+          "operation": {
+            "type": "string",
+            "enum": [
+              "read",
+              "write"
+            ],
+            "title": "Operation"
+          },
+          "call_sites": {
+            "items": {
+              "$ref": "#/components/schemas/PageCallSite"
+            },
+            "type": "array",
+            "title": "Call Sites"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "http_method",
+          "route_path",
+          "route_node_id",
+          "operation",
+          "call_sites"
+        ],
+        "title": "PageBackendRoute",
+        "description": "One backend route a page reaches. `route_node_id` joins it to the atlas graph."
+      },
+      "PageCallSite": {
+        "properties": {
+          "source_file": {
+            "type": "string",
+            "title": "Source File"
+          },
+          "line": {
+            "type": "integer",
+            "title": "Line"
+          },
+          "caller_symbol": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Caller Symbol"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "source_file",
+          "line"
+        ],
+        "title": "PageCallSite"
+      },
+      "PageRouteEntry": {
+        "properties": {
+          "node_id": {
+            "type": "string",
+            "title": "Node Id"
+          },
+          "route_path": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Route Path"
+          },
+          "source_file": {
+            "type": "string",
+            "title": "Source File"
+          },
+          "routes": {
+            "items": {
+              "$ref": "#/components/schemas/PageBackendRoute"
+            },
+            "type": "array",
+            "title": "Routes"
+          },
+          "unresolved_calls": {
+            "items": {
+              "$ref": "#/components/schemas/PageUnresolvedCall"
+            },
+            "type": "array",
+            "title": "Unresolved Calls"
+          },
+          "redirect_target": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Redirect Target"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "node_id",
+          "route_path",
+          "source_file",
+          "routes",
+          "unresolved_calls"
+        ],
+        "title": "PageRouteEntry"
+      },
+      "PageRouteInventory": {
+        "properties": {
+          "attribution": {
+            "type": "string",
+            "enum": [
+              "symbol",
+              "file"
+            ],
+            "title": "Attribution"
+          },
+          "unreadable_paths_reported": {
+            "type": "boolean",
+            "title": "Unreadable Paths Reported"
+          },
+          "pages": {
+            "items": {
+              "$ref": "#/components/schemas/PageRouteEntry"
+            },
+            "type": "array",
+            "title": "Pages"
+          },
+          "other_entries": {
+            "items": {
+              "$ref": "#/components/schemas/PageRouteEntry"
+            },
+            "type": "array",
+            "title": "Other Entries"
+          },
+          "unreached_unresolved_calls": {
+            "items": {
+              "$ref": "#/components/schemas/PageUnresolvedCall"
+            },
+            "type": "array",
+            "title": "Unreached Unresolved Calls"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "attribution",
+          "unreadable_paths_reported",
+          "pages",
+          "other_entries",
+          "unreached_unresolved_calls"
+        ],
+        "title": "PageRouteInventory",
+        "description": "Every page and the backend routes it reaches, read from calls rather than capped chains."
+      },
+      "PageRouteMap": {
+        "properties": {
+          "attribution": {
+            "type": "string",
+            "enum": [
+              "symbol",
+              "file"
+            ],
+            "title": "Attribution"
+          },
+          "unreadable_paths_reported": {
+            "type": "boolean",
+            "title": "Unreadable Paths Reported"
+          },
+          "pages": {
+            "items": {
+              "$ref": "#/components/schemas/PageRouteEntry"
+            },
+            "type": "array",
+            "title": "Pages"
+          },
+          "other_entries": {
+            "items": {
+              "$ref": "#/components/schemas/PageRouteEntry"
+            },
+            "type": "array",
+            "title": "Other Entries"
+          },
+          "unreached_unresolved_calls": {
+            "items": {
+              "$ref": "#/components/schemas/PageUnresolvedCall"
+            },
+            "type": "array",
+            "title": "Unreached Unresolved Calls"
+          },
+          "target_slug": {
+            "type": "string",
+            "title": "Target Slug"
+          },
+          "source_commit": {
+            "type": "string",
+            "title": "Source Commit"
+          },
+          "worktree_dirty": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Worktree Dirty"
+          },
+          "observed_at": {
+            "type": "string",
+            "format": "date-time",
+            "title": "Observed At"
+          },
+          "content_digest": {
+            "type": "string",
+            "title": "Content Digest"
+          },
+          "coverage_complete": {
+            "type": "boolean",
+            "title": "Coverage Complete"
+          },
+          "page_filter": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Page Filter"
+          },
+          "totals": {
+            "$ref": "#/components/schemas/PageRouteTotals"
+          },
+          "notes": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array",
+            "title": "Notes"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "attribution",
+          "unreadable_paths_reported",
+          "pages",
+          "other_entries",
+          "unreached_unresolved_calls",
+          "target_slug",
+          "source_commit",
+          "worktree_dirty",
+          "observed_at",
+          "content_digest",
+          "coverage_complete",
+          "totals",
+          "notes"
+        ],
+        "title": "PageRouteMap"
+      },
+      "PageRouteTotals": {
+        "properties": {
+          "pages": {
+            "type": "integer",
+            "title": "Pages"
+          },
+          "pages_with_routes": {
+            "type": "integer",
+            "title": "Pages With Routes"
+          },
+          "pages_without_calls": {
+            "type": "integer",
+            "title": "Pages Without Calls"
+          },
+          "redirect_pages": {
+            "type": "integer",
+            "title": "Redirect Pages"
+          },
+          "routes_reached": {
+            "type": "integer",
+            "title": "Routes Reached"
+          },
+          "unresolved_calls": {
+            "type": "integer",
+            "title": "Unresolved Calls"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "pages",
+          "pages_with_routes",
+          "pages_without_calls",
+          "redirect_pages",
+          "routes_reached",
+          "unresolved_calls"
+        ],
+        "title": "PageRouteTotals",
+        "description": "Counts for the whole scan, also when the map is filtered to one page."
+      },
+      "PageUnresolvedCall": {
+        "properties": {
+          "source_file": {
+            "type": "string",
+            "title": "Source File"
+          },
+          "line": {
+            "type": "integer",
+            "title": "Line"
+          },
+          "caller_symbol": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Caller Symbol"
+          },
+          "http_method": {
+            "type": "string",
+            "title": "Http Method"
+          },
+          "path_expression": {
+            "type": "string",
+            "title": "Path Expression"
+          },
+          "reason": {
+            "type": "string",
+            "enum": [
+              "unreadable_path",
+              "passed_to_wrapper",
+              "runtime_path",
+              "runtime_method",
+              "no_matching_route",
+              "backend_not_covered",
+              "served_by_frontend"
+            ],
+            "title": "Reason"
+          },
+          "candidate_routes": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array",
+            "title": "Candidate Routes"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "source_file",
+          "line",
+          "http_method",
+          "path_expression",
+          "reason"
+        ],
+        "title": "PageUnresolvedCall",
+        "description": "A frontend call that could not be tied to one backend route."
       },
       "PerturbationCaseResult": {
         "properties": {

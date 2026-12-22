@@ -12,7 +12,7 @@ from __future__ import annotations
 import json
 import re
 from collections import deque
-from collections.abc import Callable
+from collections.abc import Callable, Iterator
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
@@ -30,6 +30,9 @@ _REACT_SPA_ROOT_STEMS = frozenset(
     {"main", "index", "app", "root", "entry.client", "entry.server", "router", "routes"}
 )
 MODULE_SYMBOL = "<module>"
+# The framework loading an entry file. Kept apart from MODULE_SYMBOL, which every importer
+# of the file also reaches, so importing a constant from a page never credits the page's code.
+ENTRY_SYMBOL = "<entry>"
 
 _IDENT_RE = re.compile(r"[A-Za-z_$][\w$]*")
 _QUAL_MEMBER_RE = re.compile(
@@ -83,6 +86,13 @@ def _blank_spans(text: str, spans: list[tuple[int, int]]) -> str:
             if chars[k] != "\n":
                 chars[k] = " "
     return "".join(chars)
+
+
+def _forward_member(imported: str, member: str) -> str:
+    """Name to follow for `<re-exported name>.member` in the module the name comes from."""
+    if imported == "*":
+        return member
+    return imported if imported == "default" else f"{imported}.{member}"
 
 
 def _split_names(raw: str, all_types: bool = False) -> list[tuple[str, str, bool]]:
@@ -406,11 +416,22 @@ class ReachabilityIndex:
         self._queue: deque[tuple[Path, str]] = deque()
         self._dynamic_sites: set[tuple[Path, str, str, str]] = set()
         for root in sorted(roots):
-            self._mark(root, MODULE_SYMBOL, None)
+            entry = (root, ENTRY_SYMBOL)
+            self._mark(root, ENTRY_SYMBOL, None)
+            self._mark(root, MODULE_SYMBOL, entry)
             info = modules.get(root)
-            if info is not None:
-                for name in info.bodies:
-                    self._mark(root, name, (root, MODULE_SYMBOL))
+            if info is None:
+                continue
+            for name in info.bodies:
+                self._mark(root, name, entry)
+            # What an entry file re-exports is used exactly like what it declares.
+            for spec, imported in info.reexports.values():
+                self._mark_import(root, spec, imported, entry)
+            for spec in info.star_specs:
+                self._mark_import(root, spec, "*", entry)
+            for local in info.exports.values():
+                if local not in info.bodies and local in info.bindings:
+                    self._mark_import(root, *info.bindings[local], entry)
         self._run()
 
     def _mark(self, path: Path, sym: str, parent: tuple[Path, str] | None) -> None:
@@ -421,10 +442,17 @@ class ReachabilityIndex:
             self._live[key] = parent
             self._queue.append(key)
 
-    def _mark_import(self, from_path: Path, spec: str, name: str, parent: tuple[Path, str]) -> None:
+    def _mark_import(
+        self,
+        from_path: Path,
+        spec: str,
+        name: str,
+        parent: tuple[Path, str],
+        seen: set[tuple[Path, str]] | None = None,
+    ) -> None:
         target = self._resolve(spec, from_path)
         if target is not None:
-            self._mark_export(target, name, parent, set())
+            self._mark_export(target, name, parent, set() if seen is None else seen)
 
     def _exports_name(self, path: Path, name: str, seen: set[Path]) -> bool:
         if path in seen:
@@ -443,10 +471,13 @@ class ReachabilityIndex:
                 return True
         return False
 
-    def _mark_export(self, target: Path, name: str, parent: tuple[Path, str], seen: set[Path]) -> None:
-        if target in seen:
+    def _mark_export(
+        self, target: Path, name: str, parent: tuple[Path, str], seen: set[tuple[Path, str]]
+    ) -> None:
+        # Modules may re-export each other in a cycle; each (module, name) is followed once.
+        if (target, name) in seen:
             return
-        seen.add(target)
+        seen.add((target, name))
         info = self._modules.get(target)
         if info is None:
             return
@@ -455,9 +486,9 @@ class ReachabilityIndex:
             for decl in info.bodies:
                 self._mark(target, decl, parent)
             for spec, imported in info.reexports.values():
-                self._mark_import(target, spec, imported, parent)
+                self._mark_import(target, spec, imported, parent, seen)
             for spec in info.star_specs:
-                self._mark_import(target, spec, "*", parent)
+                self._mark_import(target, spec, "*", parent, seen)
             return
         if "." in name and name not in info.exports and name not in info.bodies and name not in info.reexports:
             base_name, _, member = name.partition(".")
@@ -474,13 +505,11 @@ class ReachabilityIndex:
                     return
                 if local_cls in info.bindings:
                     spec, imported = info.bindings[local_cls]
-                    forwarded = f"{imported}.{member}" if imported not in ("*", "default") else imported
-                    self._mark_import(target, spec, forwarded, parent)
+                    self._mark_import(target, spec, _forward_member(imported, member), parent, seen)
                     return
             if base_name in info.reexports:
                 spec, imported = info.reexports[base_name]
-                forwarded = f"{imported}.{member}" if imported not in ("*", "default") else imported
-                self._mark_import(target, spec, forwarded, parent)
+                self._mark_import(target, spec, _forward_member(imported, member), parent, seen)
                 return
             if base_name in info.type_exports:
                 return
@@ -494,7 +523,7 @@ class ReachabilityIndex:
                 for decl in info.bodies:
                     self._mark(target, decl, parent)
                 for spec in info.star_specs:
-                    self._mark_import(target, spec, "*", parent)
+                    self._mark_import(target, spec, "*", parent, seen)
             return
         local = info.exports.get(name)
         if local is None and name in info.bodies:
@@ -510,11 +539,11 @@ class ReachabilityIndex:
                 return
         if local is not None and local in info.bindings:
             spec, imported = info.bindings[local]
-            self._mark_import(target, spec, imported, parent)
+            self._mark_import(target, spec, imported, parent, seen)
             return
         if name in info.reexports:
             spec, imported = info.reexports[name]
-            self._mark_import(target, spec, imported, parent)
+            self._mark_import(target, spec, imported, parent, seen)
             return
         if name in info.type_exports:
             return  # a type: nothing runs
@@ -529,13 +558,13 @@ class ReachabilityIndex:
             for decl in info.bodies:
                 self._mark(target, decl, parent)
             for spec in info.star_specs:
-                self._mark_import(target, spec, "*", parent)
+                self._mark_import(target, spec, "*", parent, seen)
 
     def _run(self) -> None:
         while self._queue:
             path, sym = self._queue.popleft()
             info = self._modules.get(path)
-            if info is None:
+            if info is None or sym == ENTRY_SYMBOL:
                 continue
             if sym != MODULE_SYMBOL:
                 self._mark(path, MODULE_SYMBOL, (path, sym))
@@ -610,7 +639,11 @@ class ReachabilityIndex:
         edges: set[tuple[Path, Path]] = set()
         for path, symbol in self._live:
             info = self._modules.get(path)
-            if info is None or (symbol == MODULE_SYMBOL and not info.module_body.strip()):
+            if (
+                info is None
+                or symbol == ENTRY_SYMBOL
+                or (symbol == MODULE_SYMBOL and not info.module_body.strip())
+            ):
                 continue
             seen: set[tuple[Path, str]] = set()
             pending = list(self._parents.get((path, symbol), set()))
@@ -620,7 +653,7 @@ class ReachabilityIndex:
                 if parent in seen:
                     continue
                 seen.add(parent)
-                if parent[0] != path and parent[1] != MODULE_SYMBOL:
+                if parent[0] != path and parent[1] not in (MODULE_SYMBOL, ENTRY_SYMBOL):
                     edges.add((parent[0], path))
                 else:
                     pending.extend(self._parents.get(parent, set()))
@@ -629,7 +662,7 @@ class ReachabilityIndex:
     def node_summary(self, path: Path) -> str:
         if not self.has_roots:
             return "Entry-point reachability is unknown (no entry modules discovered)."
-        if any(p == path and s != MODULE_SYMBOL for p, s in self._live):
+        if any(p == path and s not in (MODULE_SYMBOL, ENTRY_SYMBOL) for p, s in self._live):
             return "An entry path reaches declarations here (including eager initialization)."
         if (path, MODULE_SYMBOL) in self._live:
             return "Imported for module evaluation; no declaration use was discovered."
@@ -683,33 +716,94 @@ class ReachabilityIndex:
         path: Path,
         sym: str,
         stop_paths: set[Path] | None = None,
+        *,
+        through_stops: bool = False,
     ) -> list[Path]:
-        """Return entry/page file paths whose execution graph actually reaches `(path, sym)`."""
+        """Return entry/page file paths whose execution graph actually reaches `(path, sym)`.
+
+        `stop_paths` are pages. A page that re-exports another page is always an entry page for
+        what that page reaches. Other importers of a page count only with `through_stops`: a
+        single-page app's router imports every page without being one of their entry pages.
+        """
         start = (path, sym)
         if start not in self._live:
             return []
         stops = stop_paths or set()
-        if path in stops:
-            return [path]
-        found: set[Path] = set()
+        found: set[Path] = {path} if path in stops else set()
         seen: set[tuple[Path, str]] = {start}
         queue: deque[tuple[Path, str]] = deque([start])
         while queue:
             cur = queue.popleft()
             parents = self._parents.get(cur, set())
             if not parents:
-                if cur[0] in self._roots or cur[0] in stops:
+                if cur[0] in stops or (cur[0] in self._roots and not self._has_importer(cur[0])):
                     found.add(cur[0])
                 continue
+            at_stop = cur[0] in stops and not through_stops
             for parent in parents:
-                p_path = parent[0]
-                if p_path != path and p_path in stops:
-                    found.add(p_path)
+                is_page = parent[0] in stops
+                if at_stop and parent[0] != cur[0] and not (is_page and parent[1] == ENTRY_SYMBOL):
                     continue
+                if is_page:
+                    found.add(parent[0])
                 if parent not in seen:
                     seen.add(parent)
                     queue.append(parent)
         return sorted(found)
+
+    def _has_importer(self, path: Path) -> bool:
+        return any(parent[0] != path for parent in self._parents.get((path, MODULE_SYMBOL), set()))
+
+    def resolve_export(self, path: Path, name: str) -> tuple[Path, str] | None:
+        """Follow re-exports to the module and local name that declare `name`, if one does."""
+        return self._resolve_export(path, name, set())
+
+    def _resolve_export(
+        self, path: Path, name: str, seen: set[tuple[Path, str]]
+    ) -> tuple[Path, str] | None:
+        if (path, name) in seen:
+            return None
+        seen.add((path, name))
+        info = self._modules.get(path)
+        if info is None:
+            return None
+        local = info.exports.get(name)
+        if local is not None and (local in info.bodies or local not in info.bindings):
+            return path, local
+        hop = info.bindings.get(local) if local is not None else info.reexports.get(name)
+        if hop is not None:
+            target = self._resolve(hop[0], path)
+            if target is None:
+                return None
+            return (target, "*") if hop[1] == "*" else self._resolve_export(target, hop[1], seen)
+        for spec in info.star_specs:
+            target = self._resolve(spec, path)
+            hit = self._resolve_export(target, name, seen) if target is not None else None
+            if hit is not None:
+                return hit
+        return None
+
+    def resolve_binding(self, path: Path, local: str) -> tuple[Path, str] | None:
+        """Module and name behind an imported identifier; the name is `*` for a namespace."""
+        info = self._modules.get(path)
+        binding = info.bindings.get(local) if info is not None else None
+        target = self._resolve(binding[0], path) if binding is not None else None
+        if binding is None or target is None:
+            return None
+        return (target, "*") if binding[1] == "*" else self.resolve_export(target, binding[1])
+
+    def imports_of(self, path: Path) -> dict[str, tuple[str, str]]:
+        """Local name -> `(specifier, imported name)` of every import in a module."""
+        info = self._modules.get(path)
+        return info.bindings if info is not None else {}
+
+    def named_exports(self) -> Iterator[tuple[Path, str, str]]:
+        """`(module, exported name, the name it has where it comes from)` of every named export."""
+        for path, info in self._modules.items():
+            for exported, local in info.exports.items():
+                yield path, exported, info.bindings[local][1] if local in info.bindings else local
+            for exported, (_, imported) in info.reexports.items():
+                yield path, exported, imported
 
     def trail(self, path: Path, sym: str, limit: int = 8) -> tuple[str, ...]:
         hops: list[str] = []
@@ -722,7 +816,7 @@ class ReachabilityIndex:
                 rel = kpath.relative_to(self._display_root).as_posix()
             except ValueError:
                 rel = kpath.name
-            label = rel if ksym == MODULE_SYMBOL else f"{rel}#{ksym}"
+            label = rel if ksym in (MODULE_SYMBOL, ENTRY_SYMBOL) else f"{rel}#{ksym}"
             if not hops or hops[-1] != label:
                 hops.append(label)
             key = self._live.get(key)

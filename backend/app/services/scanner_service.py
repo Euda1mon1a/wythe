@@ -54,10 +54,12 @@ from app.schemas.atlas import (
     AuditRulingRead,
     BoundaryFinding,
     EndToEndChain,
+    PageRouteInventory,
     TruthAtlasReport,
 )
 from app.services.gate_service import evaluate_findings_and_gate
 from app.services.governance_service import list_rulings
+from app.services.page_map_service import CallOutcome, build_page_route_inventory
 from app.services.plugin_inventory import build_plugin_runs
 from app.services.portable_config_service import (
     load_target_governance_allowlist,
@@ -235,6 +237,7 @@ class _CachedStaticExtraction:
     chains: list[EndToEndChain]
     raw_findings: list[RawCandidateFinding]
     notes: list[str]
+    page_routes: PageRouteInventory
     manipulator_executed: tuple[str, ...] = ()
 
 
@@ -369,8 +372,13 @@ def _solve_cross_tier_lineage(
     truth: TruthExtractionResult,
     manip: ManipulatorExtractionResult,
     disp: DisplayExtractionResult,
+    *,
+    outcomes_out: list[CallOutcome] | None = None,
 ) -> tuple[list[AtlasEdge], list[EndToEndChain], list[RawCandidateFinding]]:
-    """Bridge Display HTTP calls -> Manipulate routes -> Services -> Postgres Truth."""
+    """Bridge Display HTTP calls -> Manipulate routes -> Services -> Postgres Truth.
+
+    `outcomes_out` receives what happened to every call. Unlike the chains it is never capped.
+    """
     cross_edges: list[AtlasEdge] = []
     seen_edges: dict[tuple[str, str, str], int] = {}
     extra_findings: list[RawCandidateFinding] = []
@@ -486,8 +494,10 @@ def _solve_cross_tier_lineage(
     chains: list[EndToEndChain] = []
     seen_chains: set[tuple[str, str, str, str]] = set()
     local_route_res = [re.compile(p) for p in disp.local_route_patterns]
+    outcomes = outcomes_out if outcomes_out is not None else []
 
     for call in disp.http_calls:
+        is_local = any(rx.match(call.normalized_path) for rx in local_route_res)
         path_matches = [
             r for r, pat in compiled_routes if pat.match(call.normalized_path)
         ]
@@ -495,8 +505,12 @@ def _solve_cross_tier_lineage(
             if len(path_matches) == 1:
                 matched_routes = path_matches
             elif len(path_matches) > 1:
-                if any(rx.match(call.normalized_path) for rx in local_route_res):
+                if is_local:
+                    outcomes.append(CallOutcome(call, reason="served_by_frontend"))
                     continue
+                outcomes.append(
+                    CallOutcome(call, reason="runtime_method", candidates=tuple(path_matches))
+                )
                 shown = ", ".join(
                     f"`{r.http_method} {r.full_path}`" for r in path_matches[:3]
                 )
@@ -533,8 +547,24 @@ def _solve_cross_tier_lineage(
         else:
             matched_routes = [r for r in path_matches if r.http_method == call.http_method]
         if not matched_routes:
+            candidates = _wildcard_route_candidates(call, manip.routes)
+            if is_local:
+                outcomes.append(CallOutcome(call, reason="served_by_frontend"))
+            elif candidates:
+                outcomes.append(
+                    CallOutcome(call, reason="runtime_path", candidates=tuple(candidates))
+                )
+            else:
+                outcomes.append(
+                    CallOutcome(
+                        call,
+                        reason="no_matching_route"
+                        if manip.coverage_complete
+                        else "backend_not_covered",
+                    )
+                )
             if not manip.coverage_complete:
-                if not any(rx.match(call.normalized_path) for rx in local_route_res):
+                if not is_local:
                     method_path = f"{call.http_method} {call.normalized_path}"
                     extra_findings.append(
                         RawCandidateFinding(
@@ -568,6 +598,7 @@ def _solve_cross_tier_lineage(
             is_read_call = False
         kind = "queries_endpoint" if is_read_call else "mutates_endpoint"
         op = "read" if is_read_call else "write"
+        outcomes.append(CallOutcome(call, routes=tuple(matched_routes), is_read=is_read_call))
         is_inactive = call.reachable is False
         edge_verification = "declared" if is_inactive else "verified"
         if call.entry_node_ids:
@@ -987,6 +1018,7 @@ def run_target_scan(
         chains = [c.model_copy(deep=True) for c in cached.chains]
         raw_findings = copy.deepcopy(cached.raw_findings)
         scan_notes = list(cached.notes)
+        page_routes = cached.page_routes.model_copy(deep=True)
     else:
         with policy_tokens_scope(enabled_tokens):
             truth_res = t_adapter.extract(repo_root, target.backend_subdir, pg_dsn=pg_dsn)
@@ -1016,9 +1048,11 @@ def run_target_scan(
             and disp_res.coverage_complete
         )
 
+        call_outcomes: list[CallOutcome] = []
         cross_edges, chains, cross_findings = _solve_cross_tier_lineage(
-            truth_res, manip_res, disp_res
+            truth_res, manip_res, disp_res, outcomes_out=call_outcomes
         )
+        page_routes = build_page_route_inventory(disp_res, call_outcomes)
         epistemic_params = inspect.signature(evaluate_epistemic_confabulation).parameters
         epistemic_kwargs: dict[str, object] = {"strict": strict_gate}
         if "trusted_allowlist" in epistemic_params:
@@ -1077,6 +1111,11 @@ def run_target_scan(
             *confab_findings,
         ]
         scan_notes = [*truth_res.notes, *manip_res.notes, *disp_res.notes, *confab_notes]
+        if disp_res.unresolved_calls:
+            scan_notes.append(
+                f"{len(disp_res.unresolved_calls)} frontend HTTP call(s) have a path "
+                "Wythe cannot work out, so no route is claimed for them; `wythe pages` lists each one."
+            )
         if (
             profile_slug == "no-coverage-fallback"
             and (repo_root / "Package.swift").is_file()
@@ -1103,6 +1142,7 @@ def run_target_scan(
                 chains=[c.model_copy(deep=True) for c in chains],
                 raw_findings=copy.deepcopy(raw_findings),
                 notes=list(scan_notes),
+                page_routes=page_routes.model_copy(deep=True),
                 manipulator_executed=tuple(manipulator_executed),
             )
             while len(_EXTRACTION_CACHE) > _EXTRACTION_CACHE_MAX:
@@ -1207,6 +1247,7 @@ def run_target_scan(
         gate=gate,
         legacy_bridge=legacy_summary,
         rulings=rulings,
+        page_routes=page_routes,
     )
 
     zoom1_post_specs = [

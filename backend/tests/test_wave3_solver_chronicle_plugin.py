@@ -1068,8 +1068,8 @@ def test_end_to_end_core_cli_watch_solver_mcp_jsonrpc_and_three_plugin_coexisten
         )
         assert full_list is not None
         full_names = [t["name"] for t in full_list["result"]["tools"]]
-        assert len(MCP_TOOLS) == 11
-        assert len(full_names) == 12
+        assert len(MCP_TOOLS) == 12
+        assert len(full_names) == 13
         assert "wythe_solver_chronicle" in full_names
 
         slm_list = dispatch_mcp_request(

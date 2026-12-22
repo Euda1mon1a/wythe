@@ -35,9 +35,16 @@ from app.adapters.treesitter_engine import (
     _unwrap_cst_expr,
     blank_comments_cst,
     extract_ts_http_calls_cst,
+    has_treesitter,
     is_resolvable_url_const_value,
     is_same_origin_url_path,
     resolve_url_const_head,
+)
+from app.adapters.ts_call_paths import (
+    CallPathScan,
+    locate_unresolved_calls,
+    page_redirects,
+    scan_call_paths,
 )
 from app.adapters.ts_reachability import (
     GRAPH_SUFFIXES,
@@ -53,6 +60,7 @@ from app.adapters.ts_trpc import extract_trpc_client_calls
 from app.adapters.ts_workspace import (
     WorkspaceResolver,
     extract_ts_import_bindings,
+    extract_ts_reexport_bindings,
     safe_read_repo_text,
     safe_resolve_contained_path,
 )
@@ -2064,6 +2072,7 @@ def _extract_ts_http_calls_cst_mounts(
     url_consts: dict[str, str] | None = None,
     mount_prefixes: tuple[str, ...] = (),
     html_api_base: str | None = None,
+    recorded_out: set[tuple[int, int]] | None = None,
 ) -> list[tuple[str, str, int]]:
     """Enhanced CST HTTP/EventSource extractor supporting mount-fallback exprs & companion HTML bases."""
     parser = _get_parser("tsx" if is_tsx else "ts")
@@ -2115,6 +2124,7 @@ def _extract_ts_http_calls_cst_mounts(
         node, scope_consts, scope_blocked, depth = stack.pop()
         steps += 1
         ntype = node.type
+        found_before = len(found)
         if ntype in ("function_declaration", "generator_function_declaration", "function", "function_expression", "arrow_function", "method_definition"):
             bound: set[str] = set()
             params = node.child_by_field_name("parameters") or node.child_by_field_name("parameter")
@@ -2235,6 +2245,8 @@ def _extract_ts_http_calls_cst_mounts(
                             if o_url:
                                 fv = o_verb if (o_verb is not None and not o_dyn) else (upper_c if upper_c in _HTTP_VERBS else (o_verb or "GET"))
                                 found.append((fv, o_url, fn_node.start_point[0] + 1))
+        if recorded_out is not None and len(found) > found_before:
+            recorded_out.add((node.start_byte, node.end_byte))
         if depth < _MAX_CST_DEPTH:
             for ch in reversed(node.children):
                 stack.append((ch, scope_consts, scope_blocked, depth + 1))
@@ -2248,14 +2260,21 @@ def _extract_ts_http_calls(
     imported_consts: dict[str, str] | None = None,
     mount_prefixes: tuple[str, ...] = (),
     html_api_base: str | None = None,
+    call_paths_out: list[CallPathScan] | None = None,
 ) -> list[tuple[str, str, int]]:
-    """Extract (verb, raw_url, lineno) via Tree-sitter TSX CST (with character-scanner fallback)."""
+    """Extract (verb, raw_url, lineno) via Tree-sitter TSX CST (with character-scanner fallback).
+
+    `call_paths_out` receives the module's `CallPathScan`, which lists the calls left unread.
+    """
     seed_consts = (
         {k: v for k, v in imported_consts.items() if is_resolvable_url_const_value(v)}
         if imported_consts
         else None
     )
-    cst_calls = extract_ts_http_calls_cst(txt, is_tsx=True, url_consts=seed_consts)
+    recorded: set[tuple[int, int]] = set()
+    cst_calls = extract_ts_http_calls_cst(
+        txt, is_tsx=True, url_consts=seed_consts, recorded_out=recorded
+    )
     if cst_calls is not None:
         mount_calls = _extract_ts_http_calls_cst_mounts(
             txt,
@@ -2263,6 +2282,7 @@ def _extract_ts_http_calls(
             url_consts=seed_consts,
             mount_prefixes=mount_prefixes,
             html_api_base=html_api_base,
+            recorded_out=recorded,
         )
         dyn_lines = _cst_dynamic_method_lines(txt, is_tsx=True)
         dyn_urls_at_line = {(du, dln) for dv, du, dln in mount_calls if dv == "DYNAMIC"}
@@ -2287,6 +2307,17 @@ def _extract_ts_http_calls(
             if item not in seen_cst:
                 seen_cst.add(item)
                 results.append(item)
+        call_paths = scan_call_paths(
+            txt,
+            recorded,
+            url_consts=seed_consts,
+            mount_prefixes=mount_prefixes,
+            html_api_base=html_api_base,
+        )
+        if call_paths is not None:
+            results.extend(item for item in call_paths.resolved if item not in seen_cst)
+            if call_paths_out is not None:
+                call_paths_out.append(call_paths)
         if "createApi" in txt and "builder." in txt:
             bm = _RTK_BASE_URL_RE.search(txt)
             rtk_base = (
@@ -3292,6 +3323,26 @@ class TypeScriptNextJsAdapter:
             )
 
         page_paths = {p for p, n in nodes_by_path.items() if n.subkind == "page"}
+        call_path_scans: dict[Path, CallPathScan] = {}
+
+        def entry_node_ids(path: Path, symbol: str) -> tuple[str, ...]:
+            if reach is None:
+                return ()
+            roots = reach.reaching_roots(path, symbol, stop_paths=page_paths, through_stops=True)
+            return tuple(nodes_by_path[rp].id for rp in roots if rp in nodes_by_path)
+
+        def reexport_modules(target: Path, names: tuple[str, ...], seen: set[Path]) -> list[Path]:
+            """Modules behind a re-export; a pure barrel has no node, so look through it."""
+            if target in nodes_by_path or target in seen:
+                return [target]
+            seen.add(target)
+            if reach is not None and names and "*" not in names:
+                return [hit[0] for name in names if (hit := reach.resolve_export(target, name)) is not None]
+            return [
+                module
+                for behind in barrel_targets.get(target, [])
+                for module in reexport_modules(behind, names, seen)
+            ]
 
         for fpath, node in nodes_by_path.items():
             txt = cleaned_texts[fpath]
@@ -3332,19 +3383,35 @@ class TypeScriptNextJsAdapter:
                             continue
                         kind = "uses_hook" if dst_node.subkind == "hook" else "uses_client"
                         add_edge(node.id, dst_node.id, kind, rel_repo, f"Imports `{dst_node.label}`.")
+                # `export ... from` loads its target like an import does, in any file.
+                for binding in extract_ts_reexport_bindings(txt, is_tsx=True):
+                    target_path = _resolve_ts_import(
+                        binding.spec, fpath, src_root, ws_resolver=ws_resolver, repo_root=repo_res
+                    )
+                    if target_path is None:
+                        continue
+                    for exp in reexport_modules(target_path, binding.imported_names, set()):
+                        dst_node = nodes_by_path.get(exp)
+                        if dst_node is not None:
+                            kind = "uses_hook" if dst_node.subkind == "hook" else "uses_client"
+                            add_edge(node.id, dst_node.id, kind, rel_repo, f"Re-exports `{dst_node.label}`.")
 
                 # 2. Extract HTTP calls
                 file_calls = 0
                 methods_seen: list[str] = []
                 paths_seen: list[str] = []
+                call_paths: list[CallPathScan] = []
                 extracted_calls = list(
                     _extract_ts_http_calls(
                         txt,
                         imported_consts=url_const_resolver(fpath, txt),
                         mount_prefixes=html_mount_prefixes,
                         html_api_base=html_api_base,
+                        call_paths_out=call_paths,
                     )
                 )
+                if call_paths:
+                    call_path_scans[fpath] = call_paths[0]
                 if sdk_calls:
                     seen_calls = set(extracted_calls)
                     for item in sdk_calls:
@@ -3369,11 +3436,7 @@ class TypeScriptNextJsAdapter:
                             live = reach.is_live(fpath, sym)
                             trail = reach.trail(fpath, sym) if live else ()
                             if live:
-                                entry_ids = tuple(
-                                    nodes_by_path[rp].id
-                                    for rp in reach.reaching_roots(fpath, sym, stop_paths=page_paths)
-                                    if rp in nodes_by_path
-                                )
+                                entry_ids = entry_node_ids(fpath, sym)
                     http_calls.append(
                         FrontendHttpCall(
                             caller_node_id=node.id,
@@ -3519,4 +3582,13 @@ class TypeScriptNextJsAdapter:
             local_route_patterns=local_route_patterns,
             coverage_complete=coverage_complete,
             notes=notes,
+            unresolved_calls=(
+                locate_unresolved_calls(call_path_scans, nodes_by_path, reach, entry_node_ids)
+                if has_treesitter()
+                else None
+            ),
+            entry_pages_known=reach is not None and reach.has_roots,
+            page_redirects=page_redirects(
+                {p: nodes_by_path[p].id for p in sorted(page_paths)}, cleaned_texts, reach
+            ),
         )

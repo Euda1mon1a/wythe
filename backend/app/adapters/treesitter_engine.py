@@ -728,11 +728,13 @@ def extract_ts_http_calls_cst(
     *,
     is_tsx: bool = True,
     url_consts: dict[str, str] | None = None,
+    recorded_out: set[tuple[int, int]] | None = None,
 ) -> list[tuple[str, str, int]] | None:
     """Extract `(http_method, raw_url, lineno)` from TS/TSX CST `call_expression` nodes.
 
     `url_consts` maps same-file string constants (`const BASE = '/things'`) to their values so
     `` get(`${BASE}/${id}`) `` and `get(BASE)` resolve to a path unless shadowed in a local scope.
+    `recorded_out` receives the byte span of every call that produced a result.
     """
     if not has_treesitter():
         return None
@@ -758,6 +760,7 @@ def extract_ts_http_calls_cst(
         node, scope_consts, scope_blocked, depth = stack.pop()
         steps += 1
         ntype = node.type
+        found_before = len(found)
         if ntype in (
             "function_declaration",
             "generator_function_declaration",
@@ -888,6 +891,8 @@ def extract_ts_http_calls_cst(
                         )
                         if obj_req is not None:
                             found.append((obj_req[0], obj_req[1], fn_node.start_point[0] + 1))
+        if recorded_out is not None and len(found) > found_before:
+            recorded_out.add((node.start_byte, node.end_byte))
         if depth < _MAX_CST_DEPTH:
             for ch in reversed(node.children):
                 stack.append((ch, scope_consts, scope_blocked, depth + 1))

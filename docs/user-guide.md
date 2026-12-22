@@ -207,6 +207,27 @@ wythe security ownership /path/to/repo \
 
 **Diff & deletion semantics:** `wythe diff` traverses the `--base` commit and current tree separately in an isolated temporary directory without executing target code. Removed nodes retain their base-commit callers and dependencies, renames include both paths, and an unavailable/un-reconstructable base exits `2` (`INCOMPLETE`). New findings are a multiset difference: a finding is new only when the current tree has more copies of it than the base (same rule, node, target node, file and title). Moved code does not re-report old findings, and a caller broken by a deletion is reported even though its file did not change. A `PASS` never certifies safe code deletion.
 
+### Pages and the routes they call
+
+`wythe pages` lists every frontend page with the backend routes it calls. Use it to check which pages a route change affects, or to compare two versions of a frontend.
+
+```bash
+wythe pages /path/to/repo                 # totals, then one short block per page
+wythe pages /path/to/repo --page /items   # one page: a route path, source file, or node ID
+wythe pages /path/to/repo --json          # the full map
+```
+
+`GET /api/v1/scans/{slug}/pages` (optional `?page=`) and MCP `wythe_pages` return the same JSON. For each page it holds:
+
+- **`route_path` and `source_file`.**
+- **`routes`:** the HTTP method, path template, `route_node_id`, `read` or `write`, and the calls that reach the route. The list is empty when the page calls no backend route.
+- **`unresolved_calls`:** calls Wythe could not tie to one backend route, each with a `reason`. `unreadable_path` means the path is built in a way static analysis cannot read, such as `url += id` or a helper imported from another file. `passed_to_wrapper` means the path goes to a helper such as `send(path)` that makes the request. `path_expression` is the source text of the argument.
+- **`redirect_target`:** set when the page does nothing but redirect.
+
+Every page is listed. The map does not use the end-to-end chains, which stop at 300. Calls made by a layout appear once, under `other_entries`, not under each page the layout wraps.
+
+On the `typescript-nextjs` and `typescript-react` adapters, Wythe follows the exports each page uses, through re-exports in any file (`attribution: "symbol"`). Other frontends are followed file by file (`attribution: "file"`), so a page may be credited with a call made by an export it does not use. Calls with an unreadable path add a scan note, not a finding, so they never change the gate.
+
 ---
 
 ## 7. On-Device AI, Vision & MCP Bridges + Epistemic Guardrails
@@ -218,6 +239,7 @@ wythe security ownership /path/to/repo \
 - **Terminal & Agent Bridges:**
   - `wythe llms /path/to/repo --max-tokens 2200` emits a compact `llms.txt` architecture pointer map.
   - `wythe context /path/to/repo <query> [--zoom 1|2|3] [--unfiltered-ir] [--full]` extracts a focused 3-tier slice (with optional `StratumPlugin` microscope drill-downs at `--zoom 2|3`) around any table, route, queue, file, or node ID.
+  - `wythe pages /path/to/repo [--page /items] [--json]` lists every frontend page with the backend routes it calls (see [Pages and the routes they call](#pages-and-the-routes-they-call)).
   - `wythe focus [--remote http://<tailnet-host>:8780]` pulls the active browser viewport brief over LAN/Tailnet.
   - **Agent -> Human Camera Choreography (`wythe_focus_camera`,
     `wythe_camera_tour`):** Steers connected 3D WebGL tabs over

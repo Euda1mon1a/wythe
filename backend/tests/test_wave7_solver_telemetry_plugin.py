@@ -100,7 +100,7 @@ def test_87_entry_point_plugin_and_core_spine_limits(monkeypatch: pytest.MonkeyP
     assert plugin.name == "solver-telemetry"
     assert plugin.supported_zooms == (2,)
     assert [v.key for v in plugin.views] == ["solver-interior-z2"]
-    assert len(MCP_TOOLS) == 11
+    assert len(MCP_TOOLS) == 12
     assert len(json.dumps(MCP_SLM_TOOLS, separators=(",", ":")).encode("utf-8")) < 2000
 
     class _FakeEp:

@@ -103,7 +103,7 @@ Rule severity, enablement, gate-blocking behavior, and effective-date windows li
 | `DISP-013` | `display` | Info | Backend producer emits a static domain field that no resolved display consumer reads |
 | `DISP-014` | `display` | Warning | Display reads `valid_until` without a clock comparison, or renders an observation payload without checking `evidence_state` |
 
-**How a frontend call with no matching route is classified.** A call served by the frontend's own Next.js `route.ts` / `pages/api` handler is not a backend call and is not reported. A path built at runtime that could match real routes is `DISP-006`. On the `typescript-nextjs` and `typescript-react` display adapters, Wythe follows imports per exported symbol from entry pages/layouts/roots (honoring `tsconfig` path aliases, barrels, re-exports, and dynamic imports); a call in a symbol nothing reaches is `DISP-007`. Everything else is `DISP-004`, and its detail names the page/entry trail that reaches it. When the analysis cannot tell, it treats the call as reachable, so a real defect is never demoted to a warning by a parsing gap. Other display profiles keep `DISP-004` for every unmatched call.
+**How a frontend call with no matching route is classified.** A call served by the frontend's own Next.js `route.ts` / `pages/api` handler is not a backend call and is not reported. A path built at runtime that could match real routes is `DISP-006`. A path Wythe cannot read at all is not a finding: a scan note counts these calls and `wythe pages` lists each one. On the `typescript-nextjs` and `typescript-react` display adapters, Wythe follows imports per exported symbol from entry pages/layouts/roots (honoring `tsconfig` path aliases, barrels, re-exports, and dynamic imports); a call in a symbol nothing reaches is `DISP-007`. Everything else is `DISP-004`, and its detail names the page/entry trail that reaches it. When the analysis cannot tell, it treats the call as reachable, so a real defect is never demoted to a warning by a parsing gap. Other display profiles keep `DISP-004` for every unmatched call.
 
 **Separate databases and migration DDL.** SQLAlchemy models on a second declarative base (their own metadata, often another database or schema) are not checked for drift against the primary schema and are listed in the scan notes. Alembic `upgrade()` DDL is read from literals, module-level constants (including f-strings), and helper functions it calls, in `down_revision` order, so a table a later revision drops is no longer counted as created.
 
@@ -236,12 +236,14 @@ wythe llms /path/to/repo --max-tokens 2200 --out llms-wythe.txt
 # 2. Surgical ~300-token 3-tier Lineage Cone around any table, file, route, or queue (add --full or --zoom 2|3)
 wythe context /path/to/repo audit_exports
 wythe context /path/to/repo /api/v1/scans --zoom 2 --full --json
+# Every frontend page with the backend routes it calls
+wythe pages /path/to/repo --json
 
 # 3. Zero-copy-paste Human <-> LLM Bridge (local state or remote private/Tailnet server)
 wythe focus
 wythe focus --remote http://100.64.0.10:8780
 
-# 4. Zero-dependency stdio MCP server (full 11-tool slice or compact <=2KB `--slice slm`)
+# 4. Zero-dependency stdio MCP server (full 12-tool slice or compact <=2KB `--slice slm`)
 wythe mcp
 wythe mcp --slice slm
 
@@ -254,8 +256,8 @@ wythe understand assistant-context-to-delivery
 MCP client configuration (Stdio or Streamable HTTP — exposes
 `wythe_what_is_this`, `wythe_list_targets`, `wythe_overview`,
 `wythe_lineage_cone`, `wythe_blast_radius`, `wythe_findings`,
-`wythe_plugins`, `wythe_openlineage`, `wythe_focus_camera`,
-`wythe_camera_tour`, and `wythe_investigation`):
+`wythe_plugins`, `wythe_openlineage`, `wythe_pages`,
+`wythe_focus_camera`, `wythe_camera_tour`, and `wythe_investigation`):
 
 ```json
 {

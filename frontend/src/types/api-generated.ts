@@ -306,6 +306,26 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/scans/{target_slug}/pages": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Export Target Page Routes
+         * @description Every frontend page with the backend routes it calls.
+         */
+        get: operations["export_target_page_routes_api_v1_scans__target_slug__pages_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/scans/{target_slug}/context/cone": {
         parameters: {
             query?: never;
@@ -3001,6 +3021,145 @@ export interface components {
             source_ref: string;
             /** Authority Ref */
             authority_ref?: string | null;
+        };
+        /**
+         * PageBackendRoute
+         * @description One backend route a page reaches. `route_node_id` joins it to the atlas graph.
+         */
+        PageBackendRoute: {
+            /** Http Method */
+            http_method: string;
+            /** Route Path */
+            route_path: string;
+            /** Route Node Id */
+            route_node_id: string;
+            /**
+             * Operation
+             * @enum {string}
+             */
+            operation: "read" | "write";
+            /** Call Sites */
+            call_sites: components["schemas"]["PageCallSite"][];
+        };
+        /** PageCallSite */
+        PageCallSite: {
+            /** Source File */
+            source_file: string;
+            /** Line */
+            line: number;
+            /** Caller Symbol */
+            caller_symbol?: string | null;
+        };
+        /** PageRouteEntry */
+        PageRouteEntry: {
+            /** Node Id */
+            node_id: string;
+            /** Route Path */
+            route_path: string | null;
+            /** Source File */
+            source_file: string;
+            /** Routes */
+            routes: components["schemas"]["PageBackendRoute"][];
+            /** Unresolved Calls */
+            unresolved_calls: components["schemas"]["PageUnresolvedCall"][];
+            /** Redirect Target */
+            redirect_target?: string | null;
+        };
+        /**
+         * PageRouteInventory
+         * @description Every page and the backend routes it reaches, read from calls rather than capped chains.
+         */
+        PageRouteInventory: {
+            /**
+             * Attribution
+             * @enum {string}
+             */
+            attribution: "symbol" | "file";
+            /** Unreadable Paths Reported */
+            unreadable_paths_reported: boolean;
+            /** Pages */
+            pages: components["schemas"]["PageRouteEntry"][];
+            /** Other Entries */
+            other_entries: components["schemas"]["PageRouteEntry"][];
+            /** Unreached Unresolved Calls */
+            unreached_unresolved_calls: components["schemas"]["PageUnresolvedCall"][];
+        };
+        /** PageRouteMap */
+        PageRouteMap: {
+            /**
+             * Attribution
+             * @enum {string}
+             */
+            attribution: "symbol" | "file";
+            /** Unreadable Paths Reported */
+            unreadable_paths_reported: boolean;
+            /** Pages */
+            pages: components["schemas"]["PageRouteEntry"][];
+            /** Other Entries */
+            other_entries: components["schemas"]["PageRouteEntry"][];
+            /** Unreached Unresolved Calls */
+            unreached_unresolved_calls: components["schemas"]["PageUnresolvedCall"][];
+            /** Target Slug */
+            target_slug: string;
+            /** Source Commit */
+            source_commit: string;
+            /** Worktree Dirty */
+            worktree_dirty: boolean | null;
+            /**
+             * Observed At
+             * Format: date-time
+             */
+            observed_at: string;
+            /** Content Digest */
+            content_digest: string;
+            /** Coverage Complete */
+            coverage_complete: boolean;
+            /** Page Filter */
+            page_filter?: string | null;
+            totals: components["schemas"]["PageRouteTotals"];
+            /** Notes */
+            notes: string[];
+        };
+        /**
+         * PageRouteTotals
+         * @description Counts for the whole scan, also when the map is filtered to one page.
+         */
+        PageRouteTotals: {
+            /** Pages */
+            pages: number;
+            /** Pages With Routes */
+            pages_with_routes: number;
+            /** Pages Without Calls */
+            pages_without_calls: number;
+            /** Redirect Pages */
+            redirect_pages: number;
+            /** Routes Reached */
+            routes_reached: number;
+            /** Unresolved Calls */
+            unresolved_calls: number;
+        };
+        /**
+         * PageUnresolvedCall
+         * @description A frontend call that could not be tied to one backend route.
+         */
+        PageUnresolvedCall: {
+            /** Source File */
+            source_file: string;
+            /** Line */
+            line: number;
+            /** Caller Symbol */
+            caller_symbol?: string | null;
+            /** Http Method */
+            http_method: string;
+            /** Path Expression */
+            path_expression: string;
+            /**
+             * Reason
+             * @enum {string}
+             */
+            reason: "unreadable_path" | "passed_to_wrapper" | "runtime_path" | "runtime_method" | "no_matching_route" | "backend_not_covered" | "served_by_frontend";
+            /** Candidate Routes */
+            candidate_routes?: string[];
         };
         /**
          * PerturbationCaseResult
@@ -6235,6 +6394,40 @@ export interface operations {
                 };
                 content: {
                     "text/plain": string;
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    export_target_page_routes_api_v1_scans__target_slug__pages_get: {
+        parameters: {
+            query?: {
+                /** @description Only this page: a route path, source file, or node ID. */
+                page?: string | null;
+            };
+            header?: never;
+            path: {
+                target_slug: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["PageRouteMap"];
                 };
             };
             /** @description Validation Error */

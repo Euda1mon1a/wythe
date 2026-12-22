@@ -5,7 +5,7 @@ Covers:
 - F06 (P1-9): SSRF CIDR allowlist, gzip bomb & non-dict JSON handling
 - F07 (P1-1, P1-13): #103 citations, .git/packed-refs & secret path blocking
 - F08 (P1-12, P1-13): #106 viewport bus, cross-target isolation & snapshot hydration
-- F10 (P1-7): MCP tools (11 full / 4 slm) & stdio framing DoS protection
+- F10 (P1-7): MCP tools (12 full / 4 slm) & stdio framing DoS protection
 """
 
 from __future__ import annotations
@@ -1614,7 +1614,7 @@ def test_f08_t2_duplicate_command_id_across_targets_does_not_leak_applied_client
 # ---------------------------------------------------------------------------
 
 
-def test_f10_t1_get_mcp_full_lists_11_core_tools_and_5_resource_templates(
+def test_f10_t1_get_mcp_full_lists_12_core_tools_and_5_resource_templates(
     e2e_client: TestClient,
 ) -> None:
     resp = e2e_client.get("/api/v1/mcp", params={"slice": "full"})
@@ -1629,6 +1629,7 @@ def test_f10_t1_get_mcp_full_lists_11_core_tools_and_5_resource_templates(
         "wythe_what_is_this",
         "wythe_plugins",
         "wythe_openlineage",
+        "wythe_pages",
         "wythe_focus_camera",
         "wythe_camera_tour",
         "wythe_investigation",

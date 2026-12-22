@@ -291,6 +291,95 @@ class PluginRunSummary(StrictSchema):
     note: str = ""
 
 
+UnresolvedCallReason = Literal[
+    "unreadable_path",  # the path argument is built in a way static analysis cannot read
+    "passed_to_wrapper",  # the path is handed to a helper that makes the request
+    "runtime_path",  # the path is known up to a runtime segment and may match several routes
+    "runtime_method",  # the path matches several routes and the HTTP method is chosen at runtime
+    "no_matching_route",
+    "backend_not_covered",  # the backend scan was incomplete, so no route can be ruled out
+    "served_by_frontend",  # answered by the frontend's own route handler, not by the backend
+]
+
+
+class PageCallSite(StrictSchema):
+    source_file: str
+    line: int
+    # Function or constant that makes the call; None at module level.
+    caller_symbol: str | None = None
+
+
+class PageBackendRoute(StrictSchema):
+    """One backend route a page reaches. `route_node_id` joins it to the atlas graph."""
+
+    http_method: str
+    route_path: str
+    route_node_id: str
+    operation: Literal["read", "write"]
+    call_sites: list[PageCallSite]
+
+
+class PageUnresolvedCall(PageCallSite):
+    """A frontend call that could not be tied to one backend route."""
+
+    http_method: str
+    # Source text of the path argument, or the path when it was readable.
+    path_expression: str
+    reason: UnresolvedCallReason
+    # Routes it may match, as `GET /api/items/{id}`.
+    candidate_routes: list[str] = Field(default_factory=list)
+
+
+class PageRouteEntry(StrictSchema):
+    node_id: str
+    # URL path of a page. None for an entry without one, such as a layout.
+    route_path: str | None
+    source_file: str
+    # Empty when the page reaches no backend route.
+    routes: list[PageBackendRoute]
+    unresolved_calls: list[PageUnresolvedCall]
+    # Set when the page does nothing but redirect.
+    redirect_target: str | None = None
+
+
+class PageRouteInventory(StrictSchema):
+    """Every page and the backend routes it reaches, read from calls rather than capped chains."""
+
+    # "symbol" follows the exports each page uses. "file" follows imports between files, so a
+    # page may be credited with a call made by an export it does not use.
+    attribution: Literal["symbol", "file"]
+    # False when the frontend adapter cannot report calls with an unreadable path.
+    unreadable_paths_reported: bool
+    pages: list[PageRouteEntry]
+    # Layouts and other entry files. Their calls run around pages and are not repeated per page.
+    other_entries: list[PageRouteEntry]
+    # Unresolved calls that no page or other entry reaches.
+    unreached_unresolved_calls: list[PageUnresolvedCall]
+
+
+class PageRouteTotals(StrictSchema):
+    """Counts for the whole scan, also when the map is filtered to one page."""
+
+    pages: int
+    pages_with_routes: int
+    pages_without_calls: int
+    redirect_pages: int
+    routes_reached: int
+    unresolved_calls: int
+
+
+class PageRouteMap(PageRouteInventory):
+    target_slug: str
+    source_commit: str
+    worktree_dirty: bool | None
+    observed_at: datetime
+    content_digest: str
+    coverage_complete: bool
+    page_filter: str | None = None
+    totals: PageRouteTotals
+    notes: list[str]
+
+
 class TruthAtlasReport(StrictSchema):
     snapshot_id: int | None = None
     target_slug: str
@@ -319,6 +408,8 @@ class TruthAtlasReport(StrictSchema):
     legacy_bridge: LegacyBridgeSummary
     rulings: list[AuditRulingRead] = Field(default_factory=list)
     plugin_runs: list[PluginRunSummary] = Field(default_factory=list)
+    # Left out of serialized reports and snapshots for size; `page_map_service` presents it.
+    page_routes: PageRouteInventory | None = Field(default=None, exclude=True, repr=False)
 
 
 class StackProfileRead(StrictSchema):

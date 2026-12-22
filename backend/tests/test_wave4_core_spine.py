@@ -93,7 +93,7 @@ def _init_git(repo_dir: Path) -> None:
 
 def test_wave4_core_invariants_and_subkind_taxonomy_parity(db_session) -> None:
     """Verify MCP tool counts, <2KB SLM budget, 26 seeded RulePolicy rows, seeded StackProfiles, and 15 subkinds."""
-    assert len(MCP_TOOLS) == 11
+    assert len(MCP_TOOLS) == 12
     assert len(MCP_SLM_TOOLS) == 4
     slm_bytes = json.dumps(MCP_SLM_TOOLS, separators=(",", ":")).encode("utf-8")
     assert len(slm_bytes) < 2000

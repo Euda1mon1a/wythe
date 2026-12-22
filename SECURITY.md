@@ -323,7 +323,7 @@ for complete specifications and exit codes.
 - **Confidential source artifacts:** JSON receipts, `/api/v1/scans/{slug}/source`
   and `/api/v1/scans/{slug}/openlineage` responses, `wythe export-openlineage`,
   `wythe security companion`, `wythe context`, `wythe llms`, `wythe mcp`
-  (`wythe_plugins`, `wythe_openlineage`), and `What's This?` viewport
+  (`wythe_plugins`, `wythe_openlineage`, `wythe_pages`), `wythe pages`, and `What's This?` viewport
   briefs/snapshots contain local repository paths, `file:line` pointers,
   schema/route inventories, findings, and AST or verbatim source excerpts.
 - **Share and LLM boundary:** Treat these outputs as confidential source

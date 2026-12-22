@@ -17,6 +17,8 @@ from app.adapters.frontend_common import (
     resolve_frontend_import,
     scan_display_module_semantics,
 )
+from app.adapters.treesitter_engine import has_treesitter
+from app.adapters.ts_call_paths import CallPathScan, locate_unresolved_calls
 from app.adapters.ts_sdk import WorkspaceSdkIndex
 from app.adapters.ts_workspace import WorkspaceResolver
 from app.schemas.atlas import AtlasEdge, AtlasNode
@@ -152,6 +154,7 @@ class SvelteKitDisplayAdapter:
         ws_resolver = WorkspaceResolver.build(repo_root.resolve(), (fe_dir,))
         sdk_index = WorkspaceSdkIndex.build(repo_root, ws_resolver)
         unobserved_a11y: list[str] = []
+        call_path_scans: dict[Path, CallPathScan] = {}
 
         for fpath, node in nodes_by_path.items():
             sdk_calls, uses_typed_sdk = sdk_index.extract_caller_sdk_calls(
@@ -159,6 +162,7 @@ class SvelteKitDisplayAdapter:
                 cleaned[fpath],
                 is_tsx=False,
             )
+            call_paths: list[CallPathScan] = []
             specs, calls, mod_findings = scan_display_module_semantics(
                 node,
                 cleaned[fpath],
@@ -167,9 +171,12 @@ class SvelteKitDisplayAdapter:
                 imported_url_consts=url_const_resolver(fpath, cleaned[fpath]),
                 component_resolver=comp_resolver_for(fpath, raw_sources[fpath]),
                 unobserved_a11y_out=unobserved_a11y,
+                call_paths_out=call_paths,
                 sdk_calls=sdk_calls,
                 uses_typed_sdk=uses_typed_sdk,
             )
+            if call_paths:
+                call_path_scans[fpath] = call_paths[0]
             http_calls.extend(calls)
             findings.extend(mod_findings)
             for spec in specs:
@@ -212,4 +219,7 @@ class SvelteKitDisplayAdapter:
             http_calls=http_calls,
             findings=findings,
             notes=notes,
+            unresolved_calls=(
+                locate_unresolved_calls(call_path_scans, nodes_by_path) if has_treesitter() else None
+            ),
         )

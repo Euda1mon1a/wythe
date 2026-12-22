@@ -24,6 +24,7 @@ from app.schemas.atlas import (
     LlmContextConeReport,
     MicroStratumZoom,
     OpenLineageBundleResponse,
+    PageRouteMap,
     PluginViewListResponse,
     PluginViewRead,
     PluginViewSummary,
@@ -55,6 +56,7 @@ from app.services.llm_context_service import (
     build_lineage_cone_slice,
     build_llms_txt_brief,
 )
+from app.services.page_map_service import PageNotFoundError, build_page_route_map
 from app.services.scanner_service import run_target_scan
 from app.services.source_peek_service import (
     SourcePeekPermissionError,
@@ -236,6 +238,26 @@ def export_target_llms_plaintext(
     report = run_target_scan(db, target, strict_gate=True, persist_snapshot=False)
     brief = build_llms_txt_brief(report, max_tokens=max_tokens)
     return PlainTextResponse(content=brief.markdown + "\n")
+
+
+@router.get("/{target_slug}/pages", response_model=PageRouteMap)
+def export_target_page_routes(
+    target_slug: str,
+    db: DbSession,
+    page: Annotated[
+        str | None,
+        Query(max_length=1024, description="Only this page: a route path, source file, or node ID."),
+    ] = None,
+) -> PageRouteMap:
+    """Every frontend page with the backend routes it calls."""
+    target = get_target_by_slug(db, target_slug)
+    if target is None:
+        raise HTTPException(status_code=404, detail=f"Target '{target_slug}' not found")
+    report = run_target_scan(db, target, strict_gate=True, persist_snapshot=False)
+    try:
+        return build_page_route_map(report, page=page)
+    except PageNotFoundError as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
 
 
 @router.get("/{target_slug}/context", response_model=LlmContextConeReport)

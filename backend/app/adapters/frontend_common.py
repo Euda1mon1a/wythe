@@ -20,6 +20,7 @@ from app.adapters.a11y_inspect import (
     scan_a11y_markup_findings as _raw_scan_a11y_markup_findings,
 )
 from app.adapters.base import FrontendHttpCall, RawCandidateFinding
+from app.adapters.ts_call_paths import CallPathScan
 from app.adapters.ts_reachability import _SKIP_DIRS as _REACH_SKIP_DIRS
 from app.adapters.ts_reachability import GRAPH_SUFFIXES
 from app.adapters.ts_workspace import (
@@ -999,6 +1000,7 @@ def scan_display_module_semantics(
     uses_typed_sdk: bool = False,
     mount_prefixes: tuple[str, ...] = (),
     html_api_base: str | None = None,
+    call_paths_out: list[CallPathScan] | None = None,
 ) -> tuple[list[str], list[FrontendHttpCall], list[RawCandidateFinding]]:
     """Extract imports, HTTP calls, and DISP-001..005 findings for a single display node."""
     imported_specs = [m.group("spec") for m in _IMPORT_RE.finditer(cleaned_txt)]
@@ -1017,6 +1019,7 @@ def scan_display_module_semantics(
             imported_consts=imported_url_consts,
             mount_prefixes=mount_prefixes,
             html_api_base=html_api_base,
+            call_paths_out=call_paths_out,
         )
     )
     if sdk_calls:

@@ -143,12 +143,12 @@ def _make_mini_repo(repo_dir: Path) -> Path:
 
 
 def test_core_domain_agnostic_baseline_and_pyproject_plugin_paths(db_session) -> None:
-    """Verify core wythe stays 100% domain-agnostic with 26 DB rules, 11 MCP tools, and 4 SLM tools <2KB."""
+    """Verify core wythe stays 100% domain-agnostic with 26 DB rules, 12 MCP tools, and 4 SLM tools <2KB."""
     seeded_rules = db_session.scalars(select(RulePolicy).order_by(RulePolicy.rule_code)).all()
     assert len(seeded_rules) == 26
     assert not any(r.rule_code.startswith("AGENT-") for r in seeded_rules)
 
-    assert len(MCP_TOOLS) == 11
+    assert len(MCP_TOOLS) == 12
     assert len(MCP_SLM_TOOLS) == 4
     slm_bytes = json.dumps(MCP_SLM_TOOLS, separators=(",", ":")).encode("utf-8")
     assert len(slm_bytes) < 2000
@@ -570,9 +570,9 @@ def test_dynamic_plugin_mcp_tools_cli_watch_solver_companion_and_chronicle_timel
         ),
     )
 
-    # Verify full MCP tool list appends wythe_solver_chronicle (11 tools), never overrides core, and SLM stays 4 tools <2KB
+    # Verify full MCP tool list appends wythe_solver_chronicle (12 core tools + 1), never overrides core, and SLM stays 4 tools <2KB
     full_tools = get_mcp_tools("full")
-    assert len(full_tools) == 12
+    assert len(full_tools) == 13
     assert [t["name"] for t in full_tools].count("wythe_list_targets") == 1
     assert next(t for t in full_tools if t["name"] == "wythe_list_targets")["description"] != "Hijacked!"
     slm_tools = get_mcp_tools("slm")

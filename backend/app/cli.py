@@ -53,6 +53,11 @@ from app.services.llm_context_service import (
     build_llms_txt_brief,
 )
 from app.services.mcp_service import run_mcp_stdio_server
+from app.services.page_map_service import (
+    PageNotFoundError,
+    build_page_route_map,
+    render_page_route_map,
+)
 from app.services.plugin_inventory import (
     attention_line,
     build_plugin_inventory,
@@ -1076,6 +1081,18 @@ def _main(argv: list[str] | None = None) -> int:
     p_llms.add_argument("--out", default=None, help="Optional output file path (e.g. llms.txt)")
     _add_plugin_optin_args(p_llms)
 
+    p_pages = sub.add_parser(
+        "pages",
+        help="List every frontend page with the backend routes it calls",
+    )
+    p_pages.add_argument("target", help="Registered target slug or filesystem path")
+    p_pages.add_argument("--profile", default="auto", help="Stack profile slug or 'auto' (default)")
+    p_pages.add_argument(
+        "--page", default=None, help="Show one page: a route path (`/items`), source file, or node ID"
+    )
+    p_pages.add_argument("--json", dest="as_json", action="store_true", help="Emit JSON instead of text")
+    _add_plugin_optin_args(p_pages)
+
     p_ctx = sub.add_parser(
         "context",
         help="Slice surgical 3-tier Lineage Cone around a table, file, route, queue, or node ID",
@@ -1112,7 +1129,7 @@ def _main(argv: list[str] | None = None) -> int:
         dest="slice_mode",
         choices=("full", "slm"),
         default="full",
-        help="MCP tool surface slice: 'full' (all 8 tools, default) or 'slm' (compact <=2KB 4-tool slice)",
+        help="MCP tool surface slice: 'full' (all core tools, default) or 'slm' (compact <=2KB 4-tool slice)",
     )
     p_mcp.add_argument(
         "--server-url",
@@ -1616,6 +1633,26 @@ def _main(argv: list[str] | None = None) -> int:
                     print(f"Wrote llms.txt brief (~{brief.approx_tokens} tokens) -> {out_p}")
                 else:
                     print(brief.markdown)
+                return 0
+
+            if args.cmd == "pages":
+                rep = run_target_scan(
+                    session,
+                    target,
+                    strict_gate=True,
+                    persist_snapshot=False,
+                    allow_local_plugins=allow_local,
+                    local_plugin_modules=local_mods,
+                )
+                try:
+                    page_map = build_page_route_map(rep, page=args.page)
+                except PageNotFoundError as exc:
+                    print(str(exc), file=sys.stderr)
+                    return 1
+                if args.as_json:
+                    print(page_map.model_dump_json(indent=2))
+                else:
+                    print(render_page_route_map(page_map))
                 return 0
 
             if args.cmd == "companion":
