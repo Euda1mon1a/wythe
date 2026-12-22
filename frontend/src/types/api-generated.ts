@@ -169,6 +169,26 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/scans/{target_slug}/status": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Read Scan Status
+         * @description Say whether this target is being scanned, since when, and its last completed scan.
+         */
+        get: operations["read_scan_status_api_v1_scans__target_slug__status_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/scans/{target_slug}/history": {
         parameters: {
             query?: never;
@@ -3926,6 +3946,27 @@ export interface components {
             /** Warning Finding Count */
             warning_finding_count: number;
         };
+        /**
+         * ScanStatusRead
+         * @description Whether this Wythe process is scanning a target now, and its last completed scan (#159).
+         *
+         *     `running` covers scans in the answering process only: a CLI scan in another terminal is
+         *     not visible here. The last completed scan also counts sealed snapshots in the database.
+         */
+        ScanStatusRead: {
+            /** Target Slug */
+            target_slug: string;
+            /** Running */
+            running: boolean;
+            /** Running Since */
+            running_since?: string | null;
+            /** Running Seconds */
+            running_seconds?: number | null;
+            /** Last Completed At */
+            last_completed_at?: string | null;
+            /** Last Completed Digest */
+            last_completed_digest?: string | null;
+        };
         /** SnapshotComparisonReport */
         SnapshotComparisonReport: {
             /** Target Slug */
@@ -5939,6 +5980,37 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["TruthAtlasReport"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    read_scan_status_api_v1_scans__target_slug__status_get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                target_slug: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ScanStatusRead"];
                 };
             };
             /** @description Validation Error */

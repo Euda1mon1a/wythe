@@ -14,7 +14,7 @@ from app.services.governance_service import (
     list_rulings,
     record_audit_ruling,
 )
-from app.services.scanner_service import run_target_scan
+from app.services.investigation_service import get_or_run_cached_scan
 
 router = APIRouter()
 DbSession = Annotated[Session, Depends(get_db)]
@@ -40,5 +40,5 @@ def create_target_ruling(
     target = get_target_by_slug(db, target_slug)
     if target is None:
         raise HTTPException(status_code=404, detail=f"Target '{target_slug}' not found")
-    report = run_target_scan(db, target, persist_snapshot=False)
+    report = get_or_run_cached_scan(db, target, strict_gate=False)
     return record_audit_ruling(db, target.id, report.source_commit, payload)

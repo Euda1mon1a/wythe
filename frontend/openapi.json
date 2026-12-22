@@ -420,6 +420,49 @@
         }
       }
     },
+    "/api/v1/scans/{target_slug}/status": {
+      "get": {
+        "tags": [
+          "scans"
+        ],
+        "summary": "Read Scan Status",
+        "description": "Say whether this target is being scanned, since when, and its last completed scan.",
+        "operationId": "read_scan_status_api_v1_scans__target_slug__status_get",
+        "parameters": [
+          {
+            "name": "target_slug",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Target Slug"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ScanStatusRead"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/api/v1/scans/{target_slug}/history": {
       "get": {
         "tags": [
@@ -11017,6 +11060,72 @@
           "warning_finding_count"
         ],
         "title": "ScanSnapshotSummary"
+      },
+      "ScanStatusRead": {
+        "properties": {
+          "target_slug": {
+            "type": "string",
+            "title": "Target Slug"
+          },
+          "running": {
+            "type": "boolean",
+            "title": "Running"
+          },
+          "running_since": {
+            "anyOf": [
+              {
+                "type": "string",
+                "format": "date-time"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Running Since"
+          },
+          "running_seconds": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Running Seconds"
+          },
+          "last_completed_at": {
+            "anyOf": [
+              {
+                "type": "string",
+                "format": "date-time"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Last Completed At"
+          },
+          "last_completed_digest": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Last Completed Digest"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "target_slug",
+          "running"
+        ],
+        "title": "ScanStatusRead",
+        "description": "Whether this Wythe process is scanning a target now, and its last completed scan (#159).\n\n`running` covers scans in the answering process only: a CLI scan in another terminal is\nnot visible here. The last completed scan also counts sealed snapshots in the database."
       },
       "SnapshotComparisonReport": {
         "properties": {

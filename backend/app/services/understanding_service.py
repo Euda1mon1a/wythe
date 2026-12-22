@@ -5171,12 +5171,12 @@ def analyze_understanding_bundle(
     # 1. Resolve registered target scan & optional `.wythe/understanding_bundle.json`
     if db is not None and req.target_slug:
         from app.services.governance_service import get_target_by_slug
-        from app.services.scanner_service import run_target_scan
+        from app.services.investigation_service import get_or_run_cached_scan
 
         target = get_target_by_slug(db, req.target_slug)
         if target is not None:
             repo_root = Path(target.repo_path).resolve()
-            live_scan = run_target_scan(db, target, strict_gate=False, persist_snapshot=False)
+            live_scan = get_or_run_cached_scan(db, target, strict_gate=False)
             default_companion = repo_root / ".wythe" / "understanding_bundle.json"
             if req.bundle is None and req.bundle_path is None and default_companion.is_file():
                 raw_bundle = read_understanding_bundle_file(

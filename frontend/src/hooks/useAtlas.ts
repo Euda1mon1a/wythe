@@ -14,10 +14,12 @@ import {
   type TargetProjectCreate,
   type UiFocusStatePayload,
 } from '@/api/atlas';
+import { ApiRequestError } from '@/lib/api';
 
 export const atlasKeys = {
   targets: ['targets'] as const,
   scan: (slug: string) => ['scan', slug] as const,
+  scanStatus: (slug: string) => ['scan-status', slug] as const,
   history: (slug: string) => ['history', slug] as const,
   compare: (slug: string, baseId: number, headId: number) =>
     ['compare', slug, baseId, headId] as const,
@@ -82,6 +84,20 @@ export function useTargetScan(slug: string) {
     queryKey: atlasKeys.scan(slug),
     queryFn: () => atlasApi.getScan(slug),
     enabled: Boolean(slug),
+    // A scan that failed is reported at once: each automatic retry would repeat the whole scan.
+    retry: (failures, err) => !(err instanceof ApiRequestError) && failures < 3,
+  });
+}
+
+/** Whether the server is scanning this target now, and its last completed scan (#159). */
+export function useScanStatus(slug: string, enabled: boolean) {
+  return useQuery({
+    queryKey: atlasKeys.scanStatus(slug),
+    queryFn: () => atlasApi.getScanStatus(slug),
+    enabled: Boolean(slug) && enabled,
+    staleTime: 0,
+    refetchInterval: 2_000,
+    retry: false,
   });
 }
 

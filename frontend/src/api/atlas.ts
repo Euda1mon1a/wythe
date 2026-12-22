@@ -95,6 +95,7 @@ export type AuditRulingCreate = components['schemas']['AuditRulingCreate'];
 export type RatchetBaselineRead = components['schemas']['RatchetBaselineRead'];
 export type RatchetCaptureRequest = components['schemas']['RatchetCaptureRequest'];
 export type ScanSnapshotSummary = components['schemas']['ScanSnapshotSummary'];
+export type ScanStatusRead = components['schemas']['ScanStatusRead'];
 export type AdapterSlotSchema = components['schemas']['AdapterSlotSchema'];
 export type StackProfileRead = components['schemas']['StackProfileRead'];
 export type StackDetectionResult = components['schemas']['StackDetectionResult'];
@@ -701,6 +702,8 @@ export const atlasApi = {
 
   getScan: (targetSlug: string) =>
     get<TruthAtlasReport>(`/scans/${targetSlug}`),
+  getScanStatus: (targetSlug: string) =>
+    get<ScanStatusRead>(`/scans/${encodeURIComponent(targetSlug)}/status`),
   triggerScan: (targetSlug: string) =>
     post<TruthAtlasReport>(`/scans/${targetSlug}`),
   getScanHistory: (targetSlug: string) =>

@@ -430,6 +430,21 @@ class ScanSnapshotSummary(StrictSchema):
     warning_finding_count: int
 
 
+class ScanStatusRead(StrictSchema):
+    """Whether this Wythe process is scanning a target now, and its last completed scan (#159).
+
+    `running` covers scans in the answering process only: a CLI scan in another terminal is
+    not visible here. The last completed scan also counts sealed snapshots in the database.
+    """
+
+    target_slug: str
+    running: bool
+    running_since: datetime | None = None
+    running_seconds: float | None = None
+    last_completed_at: datetime | None = None
+    last_completed_digest: str | None = None
+
+
 class PolicyVocabularyRead(StrictSchema):
     id: int
     domain_pack: str

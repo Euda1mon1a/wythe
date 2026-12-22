@@ -28,6 +28,7 @@ from app.schemas.atlas import (
     InvestigationFollowUpdate,
     InvestigationTurnCreate,
     LlmContextConeReport,
+    ScanStatusRead,
     TourKeyframe,
     TruthAtlasReport,
     ViewportCommand,
@@ -48,6 +49,7 @@ from app.services.investigation_service import (
     get_investigation_delta_events,
     get_investigation_session,
     get_or_run_cached_scan,
+    get_scan_status,
     list_investigations,
     record_investigation_turn,
     update_investigation_follow,
@@ -72,7 +74,11 @@ McpSliceMode = Literal["full", "slm"]
 MCP_TOOLS: list[dict[str, Any]] = [
     {
         "name": "wythe_list_targets",
-        "description": "List registered Wythe repositories and enabled 3-tier stack profiles.",
+        "description": (
+            "List registered Wythe repositories and enabled 3-tier stack profiles. Each repository "
+            "line says whether this server is scanning it now, since when, and the time and "
+            "`content_digest` of its last completed scan."
+        ),
         "annotations": {"readOnlyHint": True, "idempotentHint": True, "openWorldHint": False},
         "inputSchema": {"type": "object", "properties": {}, "additionalProperties": False},
     },
@@ -2665,6 +2671,22 @@ def _execute_investigation_tool(session: Session, args: dict[str, Any]) -> str:
     return f"{comp.summary_markdown}\n\n```json\n{comp.model_dump_json(indent=2)}\n```"
 
 
+def _format_scan_status(status: ScanStatusRead) -> str:
+    """Render `GET /api/v1/scans/{slug}/status` as one line for `wythe_list_targets`."""
+    now = (
+        f"Scanning since {status.running_since.isoformat()} ({status.running_seconds:.0f} s ago)"
+        if status.running and status.running_since and status.running_seconds is not None
+        else "Not scanning"
+    )
+    last = (
+        f"last completed scan {status.last_completed_at.isoformat()} "
+        f"(`content_digest` `{status.last_completed_digest}`)"
+        if status.last_completed_at
+        else "no completed scan recorded"
+    )
+    return f"{now}; {last}."
+
+
 def _execute_tool(
     session: Session,
     tool_name: str,
@@ -2681,6 +2703,7 @@ def _execute_tool(
         lines = ["## Registered Targets"]
         for t in targets:
             lines.append(f"- `{t.slug}` ({t.stack_profile_slug}) -> `{t.repo_path}`")
+            lines.append(f"  - {_format_scan_status(get_scan_status(session, t))}")
         lines.append(f"\n## Enabled Stack Profiles ({len(profiles)})")
         for p in profiles:
             lines.append(f"- `{p.slug}`: {p.truth_adapter} + {p.manipulator_adapter} + {p.display_adapter}")

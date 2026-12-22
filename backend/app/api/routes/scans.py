@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import logging
 import urllib.parse
 from pathlib import Path
 from typing import Annotated, Any
@@ -18,6 +19,7 @@ from app.adapters.plugin_registry import (
     run_plugin_view,
 )
 from app.db.session import get_db
+from app.models import TargetProject
 from app.schemas.atlas import (
     DiffBlastRadiusReport,
     LlmBriefRead,
@@ -30,6 +32,7 @@ from app.schemas.atlas import (
     RatchetBaselineRead,
     RatchetCaptureRequest,
     ScanSnapshotSummary,
+    ScanStatusRead,
     SnapshotComparisonReport,
     SourceSnippetRead,
     StratumDrilldownRead,
@@ -48,7 +51,11 @@ from app.services.governance_service import (
     get_target_by_slug,
     list_ratchet_baselines,
 )
-from app.services.investigation_service import get_or_run_cached_scan
+from app.services.investigation_service import (
+    get_or_run_cached_scan,
+    get_scan_status,
+    tracked_scan,
+)
 from app.services.llm_context_service import (
     DEFAULT_BRIEF_TOKENS,
     DEFAULT_CONE_NODES,
@@ -63,6 +70,7 @@ from app.services.source_peek_service import (
 from app.services.stratum_service import build_node_stratum_drilldown
 
 router = APIRouter()
+_LOG = logging.getLogger(__name__)
 DbSession = Annotated[Session, Depends(get_db)]
 BoolFlag = Annotated[bool, Query()]
 
@@ -75,6 +83,18 @@ def _coerce_query_int(val: object) -> object:
 
 ConeZoomQuery = Annotated[StratumZoom, BeforeValidator(_coerce_query_int), Query()]
 MicroZoomQuery = Annotated[MicroStratumZoom, BeforeValidator(_coerce_query_int), Query()]
+
+
+def _shared_scan(db: Session, target: TargetProject, *, strict: bool) -> TruthAtlasReport:
+    """Read through the shared scan; a failure keeps its traceback in the log and its reason here."""
+    try:
+        return get_or_run_cached_scan(db, target, strict_gate=strict)
+    except Exception as exc:
+        _LOG.exception("Scan of target '%s' failed", target.slug)
+        raise HTTPException(
+            status_code=500,
+            detail=f"Scan of '{target.slug}' failed ({type(exc).__name__}: {exc}). Retry to scan again.",
+        ) from exc
 
 
 @router.get("/{target_slug}", response_model=TruthAtlasReport)
@@ -92,7 +112,7 @@ def inspect_target(
     target = get_target_by_slug(db, target_slug)
     if target is None:
         raise HTTPException(status_code=404, detail=f"Target '{target_slug}' not found")
-    return get_or_run_cached_scan(db, target, strict_gate=strict)
+    return _shared_scan(db, target, strict=strict)
 
 
 @router.post("/{target_slug}", response_model=TruthAtlasReport)
@@ -104,7 +124,17 @@ def execute_recorded_scan(
     target = get_target_by_slug(db, target_slug)
     if target is None:
         raise HTTPException(status_code=404, detail=f"Target '{target_slug}' not found")
-    return run_target_scan(db, target, strict_gate=strict, persist_snapshot=True)
+    with tracked_scan(target, strict_gate=strict):
+        return run_target_scan(db, target, strict_gate=strict, persist_snapshot=True)
+
+
+@router.get("/{target_slug}/status", response_model=ScanStatusRead)
+def read_scan_status(target_slug: str, db: DbSession) -> ScanStatusRead:
+    """Say whether this target is being scanned, since when, and its last completed scan."""
+    target = get_target_by_slug(db, target_slug)
+    if target is None:
+        raise HTTPException(status_code=404, detail=f"Target '{target_slug}' not found")
+    return get_scan_status(db, target)
 
 
 @router.get("/{target_slug}/history", response_model=list[ScanSnapshotSummary])
@@ -159,7 +189,8 @@ def save_ratchet_baselines(
     target = get_target_by_slug(db, target_slug)
     if target is None:
         raise HTTPException(status_code=404, detail=f"Target '{target_slug}' not found")
-    report = run_target_scan(db, target, strict_gate=True, persist_snapshot=True)
+    with tracked_scan(target, strict_gate=True):
+        report = run_target_scan(db, target, strict_gate=True, persist_snapshot=True)
     return capture_ratchet_baselines(db, target.id, report, payload)
 
 
@@ -172,7 +203,7 @@ def inspect_target_diff(
     target = get_target_by_slug(db, target_slug)
     if target is None:
         raise HTTPException(status_code=404, detail=f"Target '{target_slug}' not found")
-    report = run_target_scan(db, target, strict_gate=True, persist_snapshot=False)
+    report = _shared_scan(db, target, strict=True)
     try:
         return run_target_diff(db, target, report, base_ref)
     except ValueError as exc:
@@ -188,7 +219,7 @@ def export_target_sarif(
     target = get_target_by_slug(db, target_slug)
     if target is None:
         raise HTTPException(status_code=404, detail=f"Target '{target_slug}' not found")
-    report = run_target_scan(db, target, strict_gate=True, persist_snapshot=False)
+    report = _shared_scan(db, target, strict=True)
     if base_ref:
         try:
             diff_report = run_target_diff(db, target, report, base_ref)
@@ -206,7 +237,7 @@ def export_target_openlineage(
     target = get_target_by_slug(db, target_slug)
     if target is None:
         raise HTTPException(status_code=404, detail=f"Target '{target_slug}' not found")
-    report = run_target_scan(db, target, strict_gate=True, persist_snapshot=False)
+    report = _shared_scan(db, target, strict=True)
     bundle = build_openlineage_static_bundle(report)
     return OpenLineageBundleResponse.model_validate(bundle)
 
@@ -220,7 +251,7 @@ def export_target_llms_brief(
     target = get_target_by_slug(db, target_slug)
     if target is None:
         raise HTTPException(status_code=404, detail=f"Target '{target_slug}' not found")
-    report = run_target_scan(db, target, strict_gate=True, persist_snapshot=False)
+    report = _shared_scan(db, target, strict=True)
     return build_llms_txt_brief(report, max_tokens=max_tokens)
 
 
@@ -233,7 +264,7 @@ def export_target_llms_plaintext(
     target = get_target_by_slug(db, target_slug)
     if target is None:
         raise HTTPException(status_code=404, detail=f"Target '{target_slug}' not found")
-    report = run_target_scan(db, target, strict_gate=True, persist_snapshot=False)
+    report = _shared_scan(db, target, strict=True)
     brief = build_llms_txt_brief(report, max_tokens=max_tokens)
     return PlainTextResponse(content=brief.markdown + "\n")
 
@@ -252,7 +283,7 @@ def export_target_lineage_cone_context(
     target = get_target_by_slug(db, target_slug)
     if target is None:
         raise HTTPException(status_code=404, detail=f"Target '{target_slug}' not found")
-    report = run_target_scan(db, target, strict_gate=True, persist_snapshot=False)
+    report = _shared_scan(db, target, strict=True)
     return build_lineage_cone_slice(
         report,
         q,
@@ -280,7 +311,7 @@ def inspect_target_node_strata(
     raw_id = node_id.strip()
     if not raw_id:
         raise HTTPException(status_code=404, detail="Node ID must not be empty")
-    report = run_target_scan(db, target, strict_gate=True, persist_snapshot=False)
+    report = _shared_scan(db, target, strict=True)
     known_ids = {n.id for n in report.nodes}
     resolved_id = raw_id if raw_id in known_ids else urllib.parse.unquote(raw_id).strip()
     if resolved_id not in known_ids:
@@ -368,7 +399,7 @@ def read_target_plugin_view(
                 "it (see `wythe plugins`) and restart `wythe serve`."
             ),
         )
-    report = get_or_run_cached_scan(db, target, strict_gate=True)
+    report = _shared_scan(db, target, strict=True)
     try:
         payload = run_plugin_view(Path(target.repo_path).resolve(), report, registered)
     except ValueError as exc:
