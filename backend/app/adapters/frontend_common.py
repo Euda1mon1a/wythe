@@ -23,10 +23,12 @@ from app.adapters.base import FrontendHttpCall, RawCandidateFinding
 from app.adapters.ts_reachability import _SKIP_DIRS as _REACH_SKIP_DIRS
 from app.adapters.ts_reachability import GRAPH_SUFFIXES
 from app.adapters.ts_workspace import (
+    MAX_FRONTEND_FILE_BYTES,
     TsConfigPaths,
     WorkspaceResolver,
     load_tsconfig_paths,
     probe_ts_candidate,
+    safe_read_repo_bytes,
     safe_read_repo_text,
     safe_resolve_contained_path,
 )
@@ -510,6 +512,29 @@ def resolve_frontend_import(
     return None
 
 
+_MAX_TYPE_CONTRACT_BYTES = 4 * MAX_FRONTEND_FILE_BYTES
+# Skips comments, strings, type exports, and properties named `export`. `stop` is anything else that
+# could export a value or hide one: another export, a CommonJS `exports`, a template, or a stray slash.
+_VALUE_EXPORT_RE = re.compile(
+    rb"""/\*.*?\*/|//[^\r\n]*|"(?:[^"\\\r\n]|\\.)*+"|'(?:[^'\\\r\n]|\\.)*+'"""
+    rb"""|\bexport\s+(?:declare\s+)?(?:type|interface)\b|\bexports?\s*\??:"""
+    rb"""|(?P<stop>[`/"']|\bexports?\b)""",
+    re.DOTALL,
+)
+
+
+def _exports_only_types(fpath: Path, bound_root: Path) -> bool:
+    """Return True when a generated contract over the read cap exports no value, so no URL constant.
+
+    One linear pass over at most `_MAX_TYPE_CONTRACT_BYTES`; anything unclear or larger is False.
+    """
+    try:
+        raw = safe_read_repo_bytes(fpath, bound_root, max_bytes=_MAX_TYPE_CONTRACT_BYTES)
+    except OSError:
+        return False
+    return not any(m.lastgroup == "stop" for m in _VALUE_EXPORT_RE.finditer(raw))
+
+
 def build_frontend_url_const_resolver(
     src_root: Path,
     extensions: tuple[str, ...],
@@ -531,7 +556,7 @@ def build_frontend_url_const_resolver(
             try:
                 raw = safe_read_repo_text(fpath, bound_root, encoding="utf-8", errors="replace")
             except (OSError, UnicodeError) as exc:
-                if read_errors_out is not None:
+                if read_errors_out is not None and not _exports_only_types(fpath, bound_root):
                     read_errors_out.append(f"Unreadable frontend constant source {fpath}: {exc}")
                 text_cache[fpath] = ""
             else:

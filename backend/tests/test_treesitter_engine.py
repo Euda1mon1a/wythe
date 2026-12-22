@@ -2,10 +2,13 @@
 
 from __future__ import annotations
 
+import threading
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
 import pytest
 
+from app.adapters import treesitter_engine
 from app.adapters.go_http import GoHttpAdapter
 from app.adapters.prisma_truth import PrismaSchemaAdapter
 from app.adapters.rust_inspect import extract_rust_routes, strip_rust_comments
@@ -189,3 +192,26 @@ def test_treesitter_go_nested_chi_closures_and_fallback_toggle(
     assert has_treesitter() is False
     fallback_manip = GoHttpAdapter().extract(tmp_path, ".", truth)
     assert any(r.http_method == "POST" for r in fallback_manip.routes)
+
+
+def test_concurrent_parses_do_not_share_a_parser() -> None:
+    """Overlapping scans parse on several worker threads at once (#159)."""
+    workers = 6
+    source = "".join(
+        f"// parcel {i}\nexport const p{i} = () => fetch('/api/parcels/{i}');\n" for i in range(4000)
+    )
+    start = threading.Barrier(workers)
+
+    def scan(_: int) -> tuple[int, int, int]:
+        start.wait(timeout=30)
+        parser = treesitter_engine._get_parser("tsx")
+        root = parser.parse(source.encode("utf-8")).root_node
+        cleaned = treesitter_engine.blank_comments_cst(source, "tsx")
+        assert cleaned is not None and "// parcel" not in cleaned
+        return id(parser), root.child_count, len(cleaned)
+
+    with ThreadPoolExecutor(workers) as pool:
+        results = list(pool.map(scan, range(workers)))
+    assert len({parser_id for parser_id, _, _ in results}) == workers
+    assert {shape[1:] for shape in results} == {(8000, len(source))}
+    assert treesitter_engine._get_parser("tsx") is treesitter_engine._get_parser("tsx")

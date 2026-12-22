@@ -10,14 +10,19 @@ from __future__ import annotations
 from dataclasses import dataclass
 from typing import Any
 
-from app.adapters.treesitter_engine import _get_parser, _unwrap_cst_expr, has_treesitter
+from app.adapters.treesitter_engine import (
+    _get_parser,
+    _unwrap_cst_expr,
+    has_treesitter,
+    parse_ts_source,
+)
 
 
 def _parse(source: str) -> tuple[bytes, Any] | None:
     if not has_treesitter():
         return None
     raw = source.encode("utf-8")
-    root = _get_parser("tsx").parse(raw).root_node
+    root = parse_ts_source(_get_parser("tsx"), raw).root_node
     return None if root.has_error else (raw, root)
 
 

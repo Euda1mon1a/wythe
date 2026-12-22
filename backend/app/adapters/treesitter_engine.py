@@ -20,6 +20,7 @@ from __future__ import annotations
 
 import os
 import re
+import threading
 from functools import lru_cache
 from typing import Any
 
@@ -56,9 +57,7 @@ def has_treesitter() -> bool:
 
 
 @lru_cache(maxsize=8)
-def _get_parser(lang_key: str) -> Any:
-    if not _TS_IMPORT_OK:
-        return None
+def _get_language(lang_key: str) -> Any:
     lang_fn = {
         "ts": _ts_typescript.language_typescript,
         "tsx": _ts_typescript.language_tsx,
@@ -66,7 +65,138 @@ def _get_parser(lang_key: str) -> Any:
         "rust": _ts_rust.language,
         "go": _ts_go.language,
     }[lang_key]
-    return _ts.Parser(_ts.Language(lang_fn()))
+    return _ts.Language(lang_fn())
+
+
+_THREAD_PARSERS = threading.local()
+
+
+def _get_parser(lang_key: str) -> Any:
+    """Return the calling thread's parser for `lang_key`; never hand it to another thread.
+
+    A `Language` is immutable and shared. A `Parser` is mutable, and Tree-sitter raises "the parser
+    is already in use" when two threads parse with the same one (#159).
+    """
+    if not _TS_IMPORT_OK:
+        return None
+    parsers = _THREAD_PARSERS.__dict__
+    if lang_key not in parsers:
+        parsers[lang_key] = _ts.Parser(_get_language(lang_key))
+    return parsers[lang_key]
+
+
+_MAX_TS_REPAIR_PARSES = 4
+# Valid TypeScript that tree-sitter-typescript 0.23.2 rejects: a bare `&` in JSX text or a JSX
+# attribute string (never `&&`, `&=`, or a character reference the grammar accepts) ...
+_TS_BARE_AMP_RE = re.compile(rb"(?<!&)&(?!&|=|#(?:[xX][0-9a-fA-F]{1,6}|[0-9]{1,5});|[A-Za-z]{1,30};)")
+# ... `export type * [as ns] from './m'`, and `import('./m').T` used as a type operand.
+_TS_TYPE_MODULE_RE = re.compile(
+    rb"""(?<![\w$.])export\s+type(?P<star>\s*\*\s*(?:as\s+[\w$]+\s*)?)from\s*['"]"""
+    rb"""|(?<![\w$.])(?<!typeof )(?P<imp>import[ \t]*\(\s*(?:'[^'\\\r\n]*'|"[^"\\\r\n]*")\s*\))"""
+    rb"""\s*\.(?!\s*(?:then|catch|finally)\b)"""
+)
+_AMP_MASK = b"\x01"
+
+
+def _update_ts_masks(root: Any, raw: bytes, masks: dict[int, bytes]) -> bool:
+    """Add or withdraw `{offset: same_length_mask}` entries in `masks`; return False if none changed.
+
+    Only text the tree's error nodes point at is considered. Each mask parses only where the
+    construct is legal, so an error-free tree proves the guess right: a control byte is ordinary
+    JSX, string, or comment text but never an operator, and `keyof _` is a type but never an
+    expression.
+    """
+    spans: list[tuple[int, int]] = []
+    before = dict(masks)
+    stack = [root]
+    steps = 0
+    while stack:
+        node = stack.pop()
+        steps += 1
+        if steps > _MAX_CST_NODES:
+            return False
+        if node.type == "ERROR" or node.is_missing:
+            spans.append((node.start_byte, node.end_byte))
+            if before and not node.child_count:
+                # A byte the lexer cannot read as code: an `&` masked here is an operator.
+                for pos in range(node.start_byte, node.end_byte):
+                    if before.get(pos) == _AMP_MASK:
+                        del masks[pos]
+        if node.has_error:
+            stack.extend(node.children)
+
+    # `seen` and `line` only move forward, so nested or same-line errors never rescan a byte.
+    seen = line = 0
+    for start, end in sorted(spans):
+        pos = raw.find(b"&", max(seen, start), end)
+        while pos >= 0:
+            if pos not in before and _TS_BARE_AMP_RE.match(raw, pos):
+                masks[pos] = _AMP_MASK
+            pos = raw.find(b"&", pos + 1, end)
+        seen = max(seen, end)
+        if end < line:
+            continue
+        first = max(line, raw.rfind(b"\n", line, start) + 1)
+        line = max(first, end)
+        for _ in range(2):  # through the line after the error, where the statement may wrap
+            newline = raw.find(b"\n", line)
+            line = len(raw) if newline < 0 else newline + 1
+        for match in _TS_TYPE_MODULE_RE.finditer(raw, first, line):
+            kind = match.lastgroup or ""
+            pos, mask = match.start(kind), re.sub(rb"[^\r\n]", b" ", match.group(kind))
+            if kind == "imp":
+                mask = b"keyof _" + mask[7:]
+            elif (gap := mask.rfind(b"  ")) >= 0:
+                # An empty clause keeps the statement a type-only re-export of the same module.
+                mask = mask[:gap] + b"{}" + mask[gap + 2 :]
+            if pos not in before:
+                masks[pos] = mask
+    return masks != before
+
+
+def _jsx_tags_match(root: Any, raw: bytes) -> bool:
+    """Return True when every JSX element closes with its own name, which the grammar never checks."""
+    stack = [root]
+    steps = 0
+    while stack:
+        node = stack.pop()
+        steps += 1
+        if steps > _MAX_CST_NODES:
+            return False
+        if node.type == "jsx_element":
+            names = [
+                tag.child_by_field_name("name")
+                for tag in (node.child_by_field_name("open_tag"), node.child_by_field_name("close_tag"))
+                if tag is not None
+            ]
+            texts = [raw[n.start_byte : n.end_byte] if n is not None else b"" for n in names]
+            if len(texts) != 2 or texts[0] != texts[1]:
+                return False
+        stack.extend(node.children)
+    return True
+
+
+def parse_ts_source(parser: Any, raw: bytes) -> Any:
+    """Parse TS/TSX/JS, retrying valid syntax the grammar rejects on a same-length masked copy.
+
+    The masked tree is returned only when it has no errors. Its byte offsets and rows are those of
+    `raw`, so read node text from `raw`, never from `node.text`. Otherwise the caller gets the tree
+    of the unmodified source, errors included.
+    """
+    first = tree = parser.parse(raw)
+    masks: dict[int, bytes] = {}
+    for _ in range(_MAX_TS_REPAIR_PARSES):
+        if not tree.root_node.has_error:
+            break
+        if not _update_ts_masks(tree.root_node, raw, masks) or not masks:
+            return first
+        masked = bytearray(raw)
+        for pos, mask in masks.items():
+            masked[pos : pos + len(mask)] = mask
+        tree = parser.parse(bytes(masked))
+    if tree is first or (not tree.root_node.has_error and _jsx_tags_match(tree.root_node, raw)):
+        return tree
+    return first
 
 
 def blank_comments_cst(source: str, lang_key: str) -> str | None:
@@ -75,7 +205,7 @@ def blank_comments_cst(source: str, lang_key: str) -> str | None:
         return None
     parser = _get_parser(lang_key)
     raw = source.encode("utf-8")
-    tree = parser.parse(raw)
+    tree = parse_ts_source(parser, raw) if lang_key in ("ts", "tsx", "js") else parser.parse(raw)
     buf = bytearray(raw)
     comment_types = {"comment", "line_comment", "block_comment"}
 
@@ -109,7 +239,7 @@ def extract_ts_imports_cst(source: str, *, is_tsx: bool = False) -> tuple[list[s
         return None
     parser = _get_parser("tsx" if is_tsx else "ts")
     raw = source.encode("utf-8")
-    tree = parser.parse(raw)
+    tree = parse_ts_source(parser, raw)
     runtime_specs: list[str] = []
     all_specs: list[str] = []
 
@@ -165,7 +295,7 @@ def extract_ts_backend_routes_cst(source: str, mount_prefix: str = "") -> list[t
         return None
     parser = _get_parser("ts")
     raw = source.encode("utf-8")
-    tree = parser.parse(raw)
+    tree = parse_ts_source(parser, raw)
     var_prefixes: dict[str, str] = {}
     found: list[tuple[str, str, int]] = []
 
@@ -738,7 +868,7 @@ def extract_ts_http_calls_cst(
         return None
     parser = _get_parser("tsx" if is_tsx else "ts")
     raw = source.encode("utf-8")
-    tree = parser.parse(raw)
+    tree = parse_ts_source(parser, raw)
     has_tauri_import = b"@tauri-apps" in raw or b"__TAURI__" in raw
     found: list[tuple[str, str, int]] = []
     init_consts = dict(url_consts or {})

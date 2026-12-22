@@ -15,7 +15,7 @@ from app.adapters.db_catalog_probe import (
     parse_sql_ddl_objects,
     probe_live_catalog_tables,
 )
-from app.adapters.treesitter_engine import _get_parser, has_treesitter
+from app.adapters.treesitter_engine import _get_parser, has_treesitter, parse_ts_source
 from app.schemas.atlas import AtlasNode
 
 _SKIP_PARTS = frozenset({"node_modules", ".next", ".svelte-kit", "dist", "build", "__pycache__", ".git"})
@@ -603,7 +603,7 @@ class KyselySchemaAdapter:
                 continue
             if parser is not None:
                 raw = text.encode("utf-8")
-                tree = parser.parse(raw)
+                tree = parse_ts_source(parser, raw)
                 consts, ups, helpers = _collect_migration_scopes_cst(raw, tree.root_node)
                 visited_helpers: set[str] = set()
                 for up_body in ups:

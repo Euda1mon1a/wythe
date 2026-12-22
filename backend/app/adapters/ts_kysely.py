@@ -7,7 +7,7 @@ from pathlib import Path
 from typing import Any
 
 from app.adapters.base import TruthExtractionResult
-from app.adapters.treesitter_engine import _get_parser, has_treesitter
+from app.adapters.treesitter_engine import _get_parser, has_treesitter, parse_ts_source
 from app.adapters.ts_workspace import WorkspaceResolver, resolve_string_expr
 
 _KYSELY_FILE_RE = re.compile(
@@ -152,7 +152,7 @@ def extract_kysely_table_ops(
         parser = _get_parser("tsx" if file_path.suffix == ".tsx" else "ts")
         if parser is not None:
             raw = source.encode("utf-8")
-            tree = parser.parse(raw)
+            tree = parse_ts_source(parser, raw)
             seen_calls: set[tuple[int, int]] = set()
 
             def walk(node: Any) -> None:
