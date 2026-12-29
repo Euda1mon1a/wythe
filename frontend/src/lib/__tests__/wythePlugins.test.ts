@@ -15,7 +15,7 @@ import {
 } from '../wythePlugins';
 
 const INV: PluginInventoryLike = {
-  wythe_version: '0.2.11',
+  wythe_version: '0.2.12',
   needs_attention: 1,
   counts: { active: 2, blocked: 1, disabled: 1, available: 1 },
   plugins: [
@@ -29,14 +29,14 @@ const INV: PluginInventoryLike = {
       state: 'blocked',
       distribution: 'wythe-plugin-hub-topology',
       reason: 'outside trusted site-packages prefixes',
-      command: "uv tool install --with ./plugins/wythe-plugin-hub-topology 'wythe[treesitter]>=0.2.11'",
+      command: "uv tool install --with ./plugins/wythe-plugin-hub-topology 'wythe[treesitter]>=0.2.12'",
     },
   ],
   available: [
     {
       name: 'cpsat',
       state: 'available',
-      command: "uv tool install --with ./plugins/wythe-plugin-cpsat 'wythe[treesitter]>=0.2.11'",
+      command: "uv tool install --with ./plugins/wythe-plugin-cpsat 'wythe[treesitter]>=0.2.12'",
     },
   ],
 };
