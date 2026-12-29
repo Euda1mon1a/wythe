@@ -21,8 +21,10 @@ test:
 lint:
 	cd backend && .venv/bin/ruff check app wythe_examples tests
 
+WYTHE_CLI ?= $(if $(wildcard .venv/bin/wythe),.venv/bin/wythe,backend/.venv/bin/wythe)
+
 types:
-	cd backend && .venv/bin/wythe export-openapi --out ../frontend/openapi.json
+	$(WYTHE_CLI) export-openapi --out frontend/openapi.json
 	cd frontend && npm run generate:types && npm run type-check
 
 build-ui:

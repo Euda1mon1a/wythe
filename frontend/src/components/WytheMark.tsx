@@ -90,7 +90,7 @@ export function WytheBrandLockup({
   const [dismissed, setDismissed] = useState(false);
   const tooltipId = useId();
 
-  const resolvedVersion = (version ?? '').trim() || '0.2.11';
+  const resolvedVersion = (version ?? '').trim() || '0.2.12';
   const versionLabel = resolvedVersion.startsWith('v')
     ? resolvedVersion
     : `v${resolvedVersion}`;

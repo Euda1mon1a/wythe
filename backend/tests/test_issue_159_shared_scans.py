@@ -148,7 +148,7 @@ class _Caller(threading.Thread):
             if self.barrier is not None:
                 self.barrier.wait(_WAIT)
             self.report = get_or_run_cached_scan(session, target, **self.kwargs)
-        except Exception as exc:  # noqa: BLE001 - each test asserts what its caller received
+        except (Exception, SystemExit) as exc:  # noqa: BLE001 - the test inspects the failure
             self.error = exc
         finally:
             session.close()
@@ -343,7 +343,7 @@ def test_waiting_requests_recover_when_the_scanning_thread_dies(
     target = _register(db_session, tmp_path)
     monkeypatch.setattr(investigation_service, "_JOIN_POLL_SECONDS", 0.05)
     real_end = investigation_service._end_scan
-    leader: list[threading.Thread] = []
+    leader: list[_Caller] = []
     monkeypatch.setattr(
         investigation_service,
         "_end_scan",
@@ -357,6 +357,7 @@ def test_waiting_requests_recover_when_the_scanning_thread_dies(
     slow_scan.wait_joined(1)
     slow_scan.release.set()
     assert follower.finish().error is None
+    assert isinstance(leader[0].finish().error, SystemExit)
     assert follower.report.nodes
     assert len(slow_scan.calls) == 2
     assert investigation_service.get_scan_status(db_session, target).running is False
